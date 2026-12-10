@@ -186,6 +186,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 - 断线重连，连接配置持久化，可选把密码存入 Windows 凭据管理器。
 - Apple 静态图编码：0x3ea 和/或 0x3f3，用来降低带宽。实现后才在 SetEncodings 中声明。
 - 系统级快捷键（Win 键、Alt+Tab）：mygo 拦截不到这些键。若有需要，评估用 `WH_KEYBOARD_LL` 低级键盘钩子（`golang.org/x/sys/windows`）实现，做成可选开关。
+  - 已完成：`internal/winhook` 低级键盘钩子，顶栏"系统键"开关，默认关闭。只拦 Win、Alt+Tab、Alt+Esc、Ctrl+Esc，并且只在本窗口在前台、画面有焦点、会话进行中时拦截；拦下的键按当前修饰键预设发给 Mac。Ctrl+Alt+Del 拦不住。
+  - 真机验证（2026-12-10）：正常。
 - 多显示器选择（SetDisplayMessage 0x0d）。
 - 发布：`mygo build` 生成安装包，加上签名。
 
