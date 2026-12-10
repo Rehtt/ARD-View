@@ -35,6 +35,35 @@ type fakeRemote struct {
 	rttOK   bool
 	bytes   uint64
 	bytesOK bool
+
+	fetches int      // FetchPasteboard 调用次数
+	clips   []string // SendPasteboardText 收到的文本
+}
+
+func (f *fakeRemote) FetchPasteboard() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fetches++
+	return nil
+}
+
+func (f *fakeRemote) SendPasteboardText(text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clips = append(f.clips, text)
+	return nil
+}
+
+func (f *fakeRemote) fetchCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fetches
+}
+
+func (f *fakeRemote) sentClips() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.clips...)
 }
 
 func (f *fakeRemote) BytesRead() (uint64, bool) {
@@ -921,5 +950,153 @@ func TestStatsTogglesSurviveReconnect(t *testing.T) {
 	tt.Advance(time.Second)
 	if !tt.HasExactText("测试Mac 8×6 · 延迟 -- · 网速 --") || tt.HasText("帧/秒") {
 		t.Fatalf("开关应保持，实际：%q", tt.Texts())
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// connectClip 先设本地剪贴板为 clip 再连接。
+func connectClip(t *testing.T, clip string) (*ui.Tester, *fakeRemote) {
+	t.Helper()
+	tt, dialed, reply := setup(t)
+	tt.SetClipboard(clip)
+	fill(t, tt)
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	<-dialed
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	return tt, r
+}
+
+func waitClips(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...string) {
+	t.Helper()
+	until(t, tt, "剪贴板发送", func() bool { return len(r.sentClips()) >= len(want) })
+	if got := r.sentClips(); !slices.Equal(got, want) {
+		t.Fatalf("发出的剪贴板 = %q，期望 %q", got, want)
+	}
+}
+
+// reactivate 让窗口失活再激活。
+func reactivate(tt *ui.Tester) {
+	tt.SetWindowActive(false)
+	tt.SetWindowActive(true)
+}
+
+// syncPoint 发出一条一定会发送的文本并等它到达，证明之前的请求都已处理。
+func syncPoint(t *testing.T, tt *ui.Tester, r *fakeRemote, text string, want []string) {
+	t.Helper()
+	tt.SetWindowActive(false)
+	tt.SetClipboard(text)
+	tt.SetWindowActive(true)
+	waitClips(t, tt, r, append(want, text)...)
+}
+
+func TestClipboardMacToLocal(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	sendUpdate(tt, r, session.Update{MiscStatus: []uint16{2}})
+	if r.fetchCount() != 1 {
+		t.Fatalf("fetch 次数 = %d，期望 1", r.fetchCount())
+	}
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("来自 Mac\n第二行")})
+	if got := tt.Clipboard(); got != "来自 Mac\n第二行" {
+		t.Fatalf("本地剪贴板 = %q", got)
+	}
+	syncPoint(t, tt, r, "同步点", nil) // 之前没有任何发送
+}
+
+func TestClipboardLocalToMacAtStart(t *testing.T) {
+	tt, r := connectClip(t, "本地文本")
+	defer tt.Close()
+	waitClips(t, tt, r, "本地文本")
+	syncPoint(t, tt, r, "同步点", []string{"本地文本"})
+}
+
+func TestClipboardReactivate(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	tt.SetWindowActive(false)
+	tt.SetClipboard("新的")
+	tt.SetWindowActive(true)
+	waitClips(t, tt, r, "新的")
+	reactivate(tt) // 没变，不再发送
+	syncPoint(t, tt, r, "同步点", []string{"新的"})
+}
+
+func TestClipboardLoop(t *testing.T) {
+	tt, r := connectClip(t, "A")
+	defer tt.Close()
+	waitClips(t, tt, r, "A")
+	// 窗口保持激活，改本地剪贴板不会触发推送；Mac 回同样的 "A" 时不应写本地。
+	tt.SetClipboard("别的")
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("A")})
+	if got := tt.Clipboard(); got != "别的" {
+		t.Fatalf("相同文本不应写本地，剪贴板 = %q", got)
+	}
+	// Mac 发来 "B" 写入本地，再激活不回发。
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("B")})
+	if got := tt.Clipboard(); got != "B" {
+		t.Fatalf("本地剪贴板 = %q", got)
+	}
+	reactivate(tt)
+	syncPoint(t, tt, r, "同步点", []string{"A"})
+}
+
+func TestClipboardCRLF(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("x\r\ny")})
+	if got := tt.Clipboard(); got != "x\r\ny" {
+		t.Fatalf("本地剪贴板 = %q", got)
+	}
+	tt.SetClipboard("x\ny")
+	reactivate(tt)
+	syncPoint(t, tt, r, "同步点", nil)
+}
+
+func TestClipboardEmpty(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	tt.SetClipboard("原值")
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("")})
+	if got := tt.Clipboard(); got != "原值" {
+		t.Fatalf("空串不应写本地，剪贴板 = %q", got)
+	}
+	tt.SetClipboard("")
+	reactivate(tt)
+	syncPoint(t, tt, r, "同步点", nil)
+}
+
+func TestClipboardTooLarge(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	tt.SetClipboard("原值")
+	sendUpdate(tt, r, session.Update{PasteboardTooLarge: true})
+	if got := tt.Clipboard(); got != "原值" || !tt.HasExactText("断开") {
+		t.Fatalf("剪贴板 = %q，会话应保持；文字：%q", got, tt.Texts())
+	}
+}
+
+func TestClipboardDisconnect(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	tt.Advance(time.Second) // 与统计测试一致：先让连接时的一次性定时器触发
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	if count := tt.Timers(); count != 0 {
+		t.Fatalf("断开后仍有 %d 个定时器", count)
+	}
+	tt.SetClipboard("断开后")
+	reactivate(tt)
+	for i := 0; i < 2000; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if got := r.sentClips(); len(got) != 0 {
+		t.Fatalf("断开后不应再发送，实际：%q", got)
 	}
 }

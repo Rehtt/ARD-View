@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -28,6 +29,8 @@ type Remote interface {
 	SendPointer(mask uint8, x, y int) error
 	SendScroll(dx, dy, x, y int) error
 	SendKey(keysym uint32, down bool) error
+	FetchPasteboard() error
+	SendPasteboardText(text string) error
 	Close() error
 }
 
@@ -74,6 +77,91 @@ type activeSession struct {
 	// 因为预设可能在按住期间被切换。
 	keys map[uint16]uint32
 	img  ui.Element // 画面元素，切换预设后把焦点还给它
+
+	lastClip string      // 上次同步的剪贴板文本（已归一化换行），只在主线程读写
+	clip     *clipSender // 剪贴板发送 goroutine 的待发槽
+}
+
+// clipSender 把剪贴板文本交给独立 goroutine 发送，避免主线程压缩和写网络。
+// 待发槽只保留最新的一条，新文本覆盖还没发出的旧文本。
+type clipSender struct {
+	mu      sync.Mutex
+	pending *string
+	wake    chan struct{} // 容量 1
+	done    chan struct{}
+}
+
+func newClipSender() *clipSender {
+	return &clipSender{wake: make(chan struct{}, 1), done: make(chan struct{})}
+}
+
+func (c *clipSender) put(text string) {
+	c.mu.Lock()
+	c.pending = &text
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// run 依次发送待发文本，出错忽略（连接坏了读 goroutine 会走断开路径）；done 关闭后退出。
+func (c *clipSender) run(send func(string) error) {
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-c.wake:
+		}
+		c.mu.Lock()
+		p := c.pending
+		c.pending = nil
+		c.mu.Unlock()
+		if p != nil {
+			_ = send(*p)
+		}
+	}
+}
+
+// normClip 把 CRLF 换成 LF，仅用于比较。
+func normClip(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
+// pushLocal 读本地剪贴板，与上次同步的文本不同就交给发送 goroutine。
+func (a *activeSession) pushLocal(c *ui.Context) {
+	if a.closed {
+		return
+	}
+	text := c.Clipboard().Text()
+	if text == "" {
+		return
+	}
+	if n := normClip(text); n != a.lastClip {
+		a.lastClip = n
+		a.clip.put(text)
+	}
+}
+
+// pullRemote 把 Mac 发来的文本写入本地剪贴板，与上次同步的文本相同或为空则跳过。
+func (a *activeSession) pullRemote(c *ui.Context, text string) {
+	if a.closed || text == "" {
+		return
+	}
+	if n := normClip(text); n != a.lastClip {
+		a.lastClip = n
+		c.Clipboard().SetText(text)
+	}
+}
+
+// bindClipboard 在会话开始和窗口重新激活时把本地剪贴板推给 Mac。
+// 窗口不在前台时不推送，避免把用户在别处复制的内容（如密码）发给 Mac。
+func (a *activeSession) bindClipboard() {
+	c := ui.Current()
+	active := c.WindowActive()
+	ui.Effect(func() {
+		if active.Get() {
+			a.pushLocal(c)
+		}
+	})
 }
 
 func (a *activeSession) close() {
@@ -84,6 +172,7 @@ func (a *activeSession) close() {
 		// Mac 会在会话结束时自己释放按键。
 		clear(a.keys)
 		a.queue.Close()
+		close(a.clip.done)
 		_ = a.remote.Close()
 	}
 }
@@ -198,6 +287,7 @@ func App(dial Dialer) func() {
 				stats:       ui.NewSignal(statsText{}),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
+				clip:        newClipSender(),
 				preset:      ui.NewSignal(input.PresetMac),
 				keys:        map[uint16]uint32{},
 				fbSize:      ui.NewSignal(image.Point{}),
@@ -212,6 +302,7 @@ func App(dial Dialer) func() {
 					_ = r.Close()
 				}
 			}()
+			go a.clip.run(r.SendPasteboardText)
 			init := r.ServerInit()
 			a.name = init.Name
 			a.info = ui.NewSignal(fmt.Sprintf("%s %d×%d", a.name, init.Width, init.Height))
@@ -241,6 +332,14 @@ func App(dial Dialer) func() {
 							errText.Set("连接已断开：" + err.Error())
 						})
 						return
+					}
+					if slices.Contains(u.MiscStatus, 2) {
+						// Mac 剪贴板变化，请求内容；Mac 不接受时出错，忽略。
+						_ = r.FetchPasteboard()
+					}
+					if u.Pasteboard != nil && !u.PasteboardTooLarge {
+						text := *u.Pasteboard
+						c.Post(func() { a.pullRemote(c, text) })
 					}
 					if len(u.Cursors) > 0 || u.Layout != nil {
 						c.Post(func() { a.updateCursor(u.Cursors, u.Layout) })
@@ -335,6 +434,7 @@ func App(dial Dialer) func() {
 						a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
 						a.bindMouse(a.img)
 						a.bindKeyboard(a.img)
+						a.bindClipboard()
 						a.cursorOverlay()
 					})
 				})
