@@ -16,6 +16,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/internal/session"
+	"github.com/rehtt/ard/internal/winhook"
 )
 
 // fakeRemote 由 channel 驱动：往 updates 发 Update，或往 errs 发错误。
@@ -1098,5 +1099,164 @@ func TestClipboardDisconnect(t *testing.T) {
 	}
 	if got := r.sentClips(); len(got) != 0 {
 		t.Fatalf("断开后不应再发送，实际：%q", got)
+	}
+}
+
+// hookFake 记录 App 安装的钩子回调。
+type hookFake struct {
+	onKey      func(winhook.Event) (uint16, bool)
+	installs   int
+	uninstalls int
+}
+
+func (h *hookFake) install(t *testing.T, foreground bool) {
+	oldInstall, oldFg := installSystemKeys, ourWindowForeground
+	installSystemKeys = func(onKey func(winhook.Event) (uint16, bool)) (func(), error) {
+		h.onKey = onKey
+		h.installs++
+		return func() { h.uninstalls++ }, nil
+	}
+	ourWindowForeground = func() bool { return foreground }
+	t.Cleanup(func() { installSystemKeys, ourWindowForeground = oldInstall, oldFg })
+}
+
+func enableSystemKeys(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("系统键"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("转发 Win、Alt+Tab 等"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSystemKeysForwardWinAndRelease(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	if h.onKey != nil {
+		t.Fatal("开关默认关闭，不应安装钩子")
+	}
+	enableSystemKeys(t, tt)
+	if h.onKey == nil {
+		t.Fatal("打开开关应安装钩子")
+	}
+	if u, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok || u != 0xE3 {
+		t.Fatalf("Win 按下应被吞：%#x %v", u, ok)
+	}
+	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe3, true}})
+	if _, ok := h.onKey(winhook.Event{VK: 0x5B}); !ok {
+		t.Fatal("Win 抬起应被吞")
+	}
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe3, true}, {0xffe3, false}})
+	// 表已清空，失焦不再补发。
+	tt.SetFocused(false)
+	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe3, true}, {0xffe3, false}})
+}
+
+func TestSystemKeysBlurReleasesHeld(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	h.onKey(winhook.Event{VK: 0x09, Down: true, Alt: true})
+	tt.SetFocused(false)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xff09, true}, {0xff09, false}})
+}
+
+func TestSystemKeysOffPassesThrough(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	enableSystemKeys(t, tt) // 再点一次关闭
+	if h.uninstalls != 1 {
+		t.Fatalf("关闭应卸载钩子，卸载 %d 次", h.uninstalls)
+	}
+	if _, ok := h.onKey(winhook.Event{VK: 0x09, Down: true, Alt: true}); ok {
+		t.Fatal("开关关闭时不应吞")
+	}
+	if k := settleKeys(tt, r); len(k) != 0 {
+		t.Fatalf("不应发送：%+v", k)
+	}
+}
+
+func TestSystemKeysNotFocused(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	if err := tt.Focus("断开"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); ok {
+		t.Fatal("画面没有焦点时不应吞")
+	}
+	if k := settleKeys(tt, r); len(k) != 0 {
+		t.Fatalf("不应发送：%+v", k)
+	}
+}
+
+func TestSystemKeysWindowInactive(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	tt.SetWindowActive(false)
+	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); ok {
+		t.Fatal("窗口不激活时不应吞")
+	}
+	if k := settleKeys(tt, r); len(k) != 0 {
+		t.Fatalf("不应发送：%+v", k)
+	}
+}
+
+func TestSystemKeysNotForeground(t *testing.T) {
+	var h hookFake
+	h.install(t, false)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); ok {
+		t.Fatal("本窗口不在前台时不应吞")
+	}
+}
+
+func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, dialed, reply := setup(t)
+	fill(t, tt)
+	connect := func() *fakeRemote {
+		r := newFakeRemote()
+		reply <- func() (Remote, error) { return r, nil }
+		if err := tt.Click("连接"); err != nil {
+			t.Fatal(err)
+		}
+		<-dialed
+		until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+		withFrame(t, tt, r, 200, 100)
+		return r
+	}
+	connect()
+	enableSystemKeys(t, tt)
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	r := connect()
+	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
+		t.Fatal("重连后应继续吞")
+	}
+	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe3, true}})
+	if err := tt.Click("系统键"); err != nil {
+		t.Fatal(err)
+	}
+	if !menuChecked(t, tt)["转发 Win、Alt+Tab 等"] {
+		t.Fatal("重连后开关应保持打开")
 	}
 }

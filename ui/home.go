@@ -16,6 +16,7 @@ import (
 	"github.com/rehtt/ard/internal/input"
 	"github.com/rehtt/ard/internal/remote"
 	"github.com/rehtt/ard/internal/session"
+	"github.com/rehtt/ard/internal/winhook"
 )
 
 // Remote 是会话视图读取更新、发送输入和查询 RTT 的接口。
@@ -164,6 +165,32 @@ func (a *activeSession) bindClipboard() {
 	})
 }
 
+// hookKey 把钩子拦下的按键按普通按键的方式发给 Mac，与 bindKeyboard 的发送路径一致。
+// 只在主线程调用。
+func (a *activeSession) hookKey(usage uint16, down bool) {
+	if !down {
+		if keysym, held := a.keys[usage]; held {
+			delete(a.keys, usage)
+			a.queue.Key(keysym, false)
+		}
+		return
+	}
+	keysym, ok := input.Keysym(usage, a.preset.Peek())
+	if !ok {
+		return
+	}
+	if old, held := a.keys[usage]; held {
+		a.queue.Key(old, false)
+	}
+	a.queue.Key(keysym, true)
+	a.keys[usage] = keysym
+}
+
+// ready 报告会话能不能接收被拦截的按键：未关闭、窗口激活、画面有焦点、已有帧。
+func (a *activeSession) ready(active ui.Reader[bool]) bool {
+	return !a.closed && active.Peek() && a.img.Focused() && a.fbSize.Peek().X != 0
+}
+
 func (a *activeSession) close() {
 	if !a.closed {
 		a.closed = true
@@ -258,6 +285,16 @@ func (a *activeSession) statsMenuButton(show showStats) {
 	})
 }
 
+// systemKeysMenuButton 是顶栏的系统键转发开关，默认关闭。
+func (a *activeSession) systemKeysMenuButton(on *ui.Signal[bool], set func(bool)) {
+	ui.MenuButton("系统键", func(m *ui.Menu) {
+		m.Item("转发 Win、Alt+Tab 等").Checked(on.Peek()).OnClick(func() {
+			set(!on.Peek())
+			a.img.Focus()
+		})
+	})
+}
+
 // App 返回使用 dial 建立连接的根视图。
 func App(dial Dialer) func() {
 	return func() {
@@ -270,11 +307,53 @@ func App(dial Dialer) func() {
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
 		show := showStats{ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)}
+		systemKeys := ui.NewSignal(false) // 转发系统键开关，属于 App，断开重连后保持
+		var filter winhook.Filter
+		var uninstallHook func()
 
 		dialCtx, cancelDial := context.WithCancel(context.Background())
 		viewGone := false
+		active := c.WindowActive()
+		// onSystemKey 是低级钩子的回调，由 Windows 在安装钩子的主线程上同步调用，
+		// 所以可以直接读写 a.keys 和 a.queue。不满足条件时立刻放行，不调用 filter.Handle。
+		onSystemKey := func(ev winhook.Event) (uint16, bool) {
+			a := current.Peek()
+			if !systemKeys.Peek() || a == nil || !a.ready(active) || !ourWindowForeground() {
+				// 之前拦下过按下的键，抬起仍要处理掉，否则表里留着旧记录。
+				if !ev.Down && filter.Pending(ev.VK) {
+					filter.Handle(ev)
+					return 0, true
+				}
+				return 0, false
+			}
+			usage, swallow := filter.Handle(ev)
+			if swallow {
+				a.hookKey(usage, ev.Down)
+			}
+			return usage, swallow
+		}
+		setSystemKeys := func(on bool) {
+			if on == systemKeys.Peek() {
+				return
+			}
+			if on {
+				un, err := installSystemKeys(onSystemKey)
+				if err != nil {
+					return
+				}
+				uninstallHook = un
+			} else if uninstallHook != nil {
+				uninstallHook()
+				uninstallHook = nil
+			}
+			systemKeys.Set(on)
+		}
 		ui.OnCleanup(func() {
 			viewGone = true
+			if uninstallHook != nil {
+				uninstallHook()
+				uninstallHook = nil
+			}
 			cancelDial()
 			if a := current.Peek(); a != nil {
 				a.close()
@@ -416,10 +495,11 @@ func App(dial Dialer) func() {
 							return headerText(a.info.Get(), a.stats.Get(), show)
 						}
 						return ""
-					})
+					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
 					ui.Spacer()
 					if a := current.Peek(); a != nil {
 						a.statsMenuButton(show)
+						a.systemKeysMenuButton(systemKeys, setSystemKeys)
 						a.presetButton()
 					}
 					ui.Button("断开").OnClick(disconnect)
