@@ -137,3 +137,23 @@ func TestClickCursorReport(t *testing.T) {
 		}
 	}
 }
+
+func TestCountReader(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = server.Close() }()
+	go func() {
+		_, _ = server.Write([]byte("hello"))
+		_, _ = server.Write([]byte("world!"))
+	}()
+	rd := &countReader{Conn: client}
+	buf := make([]byte, 16)
+	for i := 0; i < 2; i++ {
+		if _, err := rd.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rd.n.Load(); got != 11 {
+		t.Fatalf("计数 = %d，期望 11", got)
+	}
+}

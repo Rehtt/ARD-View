@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rehtt/ard/internal/auth/rsa1"
@@ -100,12 +101,14 @@ func run() (err error) {
 		if err != nil {
 			return err
 		}
-		sess, err := session.ConnectWith(conn, *user, password, session.Options{Adaptive: *adaptive})
+		rd := &countReader{Conn: conn}
+		sess, err := session.ConnectWith(rd, *user, password, session.Options{Adaptive: *adaptive})
 		if err != nil {
 			return err
 		}
+		loginBytes := rd.n.Load()
 		diag := &diagnostics{out: os.Stdout}
-		err = takeSnapshot(sess, *snapshot, diag)
+		err = takeSnapshot(sess, *snapshot, diag, rd, loginBytes)
 		if err == nil && click != nil {
 			err = clickAndSnapshot(sess, conn, deadline, *snapshot, *click, diag)
 		}
@@ -139,9 +142,22 @@ func run() (err error) {
 	return err
 }
 
+// countReader 累计从连接读到的字节数，只包装 Read。
+type countReader struct {
+	net.Conn
+	n atomic.Uint64
+}
+
+func (r *countReader) Read(p []byte) (int, error) {
+	n, err := r.Conn.Read(p)
+	r.n.Add(uint64(n))
+	return n, err
+}
+
 // takeSnapshot 读取画面更新，覆盖率达到 100% 或首次收到像素后 5 秒，就保存 PNG。
 // 连接超时时，如果已经收到过像素，仍会保存已有内容。
-func takeSnapshot(sess *session.Session, filename string, diag *diagnostics) error {
+// 保存后另起一行输出累计收到的字节数；loginBytes 是登录完成时的计数。
+func takeSnapshot(sess *session.Session, filename string, diag *diagnostics, rd *countReader, loginBytes uint64) error {
 	info := sess.ServerInit()
 	if _, err := fmt.Printf("ServerInit：%d×%d，名字 %s，flags 0x%x\n", info.Width, info.Height, info.Name, info.Flags); err != nil {
 		return err
