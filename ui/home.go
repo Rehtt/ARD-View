@@ -246,7 +246,13 @@ func App(dial Dialer) func() {
 						c.Post(func() { a.updateCursor(u.Cursors, u.Layout) })
 					}
 					if len(u.Rects) > 0 || u.Resized {
-						if ex.Publish(r.Framebuffer()) {
+						fb := r.Framebuffer()
+						dirty := u.Rects
+						if u.Resized {
+							// 尺寸变化后整帧都要同步，不改动 u.Rects 的底层数组
+							dirty = append(dirty[:len(dirty):len(dirty)], fb.Rect)
+						}
+						if ex.Publish(fb, dirty) {
 							c.Post(take)
 						}
 					}
