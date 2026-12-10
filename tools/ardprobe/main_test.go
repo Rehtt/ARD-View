@@ -4,8 +4,10 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"io"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -52,7 +54,7 @@ func TestClickUpdateWindow(t *testing.T) {
 					}
 					return session.Update{Bell: true}, err
 				}
-				err := readClickUpdates(read, client, start.Add(tc.overall))
+				_, err := readClickUpdates(read, client, start.Add(tc.overall), &diagnostics{out: io.Discard})
 				if tc.want == tc.overall {
 					if !errors.Is(err, os.ErrDeadlineExceeded) {
 						t.Fatalf("期望整体超时，得到 %v", err)
@@ -78,5 +80,60 @@ func TestChangedPixels(t *testing.T) {
 	after.SetRGBA(5, 1, color.RGBA{R: 255, A: 255})
 	if count, area := changedPixels(before, after); count != 2 || area != image.Rect(1, 1, 6, 4) {
 		t.Fatalf("两个不相邻的变化像素：%d 个，区域 %v", count, area)
+	}
+}
+
+func TestMiscStatusName(t *testing.T) {
+	for command, want := range map[uint16]string{
+		1: "Mac 用户结束会话", 2: "Mac 剪贴板变化", 3: "Mac 需要承诺的剪贴板数据",
+		4: "心跳", 5: "显示器休眠", 6: "显示器唤醒", 9: "允许控制", 10: "只允许观察",
+		11: "指针隐藏", 12: "指针显示", 13: "忙碌光标通知 1", 14: "忙碌光标通知 2",
+		17: "用户会话变化", 7: "未知", 0xffff: "未知",
+	} {
+		if got := miscStatusName(command); got != want {
+			t.Errorf("命令 %d：%q，期望 %q", command, got, want)
+		}
+	}
+}
+
+func TestLayoutFlagsDescription(t *testing.T) {
+	for flags, want := range map[uint32]string{
+		0: "", 0x80000000: "", 0x04: "（控制台）", 0x8000000c: "（控制台、登录窗口的锁屏）",
+		0x13: "（虚拟显示器、可在虚拟和物理显示器之间切换、登录窗口）",
+	} {
+		if got := layoutFlagsDescription(flags); got != want {
+			t.Errorf("flags %#x：%q，期望 %q", flags, got, want)
+		}
+	}
+}
+
+func TestClickCursorReport(t *testing.T) {
+	pos := image.Pt(10, 20)
+	for _, after := range []*image.Point{nil, &pos} {
+		var output strings.Builder
+		diag := &diagnostics{out: &output}
+		if err := diag.printUpdate(session.Update{CursorPos: &pos, MiscStatus: []uint16{4}}); err != nil {
+			t.Fatal(err)
+		}
+		client, server := net.Pipe()
+		update := &session.Update{CursorPos: after, MiscStatus: []uint16{4, 10}}
+		read := func() (session.Update, error) {
+			if update == nil {
+				return session.Update{}, os.ErrDeadlineExceeded
+			}
+			next := *update
+			update = nil
+			return next, nil
+		}
+		got, err := readClickUpdates(read, client, time.Now().Add(time.Minute), diag)
+		_ = client.Close()
+		_ = server.Close()
+		if err != nil || (got == nil) != (after == nil) || (got != nil && *got != *after) {
+			t.Fatalf("点击后位置：%v，期望 %v，错误：%v", got, after, err)
+		}
+		want := "MiscStatus 4（心跳）\n光标位置 (10,20)\nMiscStatus 10（只允许观察）\n"
+		if output.String() != want || diag.heartbeats != 2 {
+			t.Fatalf("诊断输出：%q，心跳 %d 次", output.String(), diag.heartbeats)
+		}
 	}
 }

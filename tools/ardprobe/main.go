@@ -100,10 +100,13 @@ func run() (err error) {
 		if err != nil {
 			return err
 		}
-		if err := takeSnapshot(sess, *snapshot); err != nil || click == nil {
-			return err
+		diag := &diagnostics{out: os.Stdout}
+		err = takeSnapshot(sess, *snapshot, diag)
+		if err == nil && click != nil {
+			err = clickAndSnapshot(sess, conn, deadline, *snapshot, *click, diag)
 		}
-		return clickAndSnapshot(sess, conn, deadline, *snapshot, *click)
+		_, summaryErr := fmt.Fprintf(diag.out, "心跳共 %d 次\n", diag.heartbeats)
+		return errors.Join(err, summaryErr)
 	}
 	types, err := rfb.Handshake(conn)
 	if err != nil {
@@ -134,7 +137,7 @@ func run() (err error) {
 
 // takeSnapshot 读取画面更新，覆盖率达到 100% 或首次收到像素后 5 秒，就保存 PNG。
 // 连接超时时，如果已经收到过像素，仍会保存已有内容。
-func takeSnapshot(sess *session.Session, filename string) error {
+func takeSnapshot(sess *session.Session, filename string, diag *diagnostics) error {
 	info := sess.ServerInit()
 	if _, err := fmt.Printf("ServerInit：%d×%d，名字 %s，flags 0x%x\n", info.Width, info.Height, info.Name, info.Flags); err != nil {
 		return err
@@ -163,10 +166,8 @@ func takeSnapshot(sess *session.Session, filename string) error {
 			}
 			return err
 		}
-		if update.Layout != nil {
-			if _, err := fmt.Printf("显示布局：%d×%d 点，%d×%d 像素\n", update.Layout.PointsWidth, update.Layout.PointsHeight, update.Layout.PixelWidth, update.Layout.PixelHeight); err != nil {
-				return err
-			}
+		if err := diag.printUpdate(update); err != nil {
+			return err
 		}
 		fb := sess.Framebuffer()
 		b := fb.Bounds()
@@ -206,7 +207,7 @@ func savePNG(filename string, fb *image.RGBA) error {
 	return file.Close()
 }
 
-func clickAndSnapshot(sess *session.Session, conn net.Conn, deadline time.Time, filename string, click image.Point) error {
+func clickAndSnapshot(sess *session.Session, conn net.Conn, deadline time.Time, filename string, click image.Point, diag *diagnostics) error {
 	fb := sess.Framebuffer()
 	before := image.NewRGBA(fb.Bounds())
 	copy(before.Pix, fb.Pix)
@@ -214,11 +215,16 @@ func clickAndSnapshot(sess *session.Session, conn net.Conn, deadline time.Time, 
 		if step > 0 {
 			time.Sleep(50 * time.Millisecond)
 		}
+		action := [...]string{"移动", "按下", "抬起"}[step]
+		if _, err := fmt.Fprintf(diag.out, "发送指针 %s %v\n", action, click); err != nil {
+			return err
+		}
 		if err := sess.SendPointer(mask, click.X, click.Y); err != nil {
 			return err
 		}
 	}
-	if err := readClickUpdates(sess.ReadUpdate, conn, deadline); err != nil {
+	lastCursor, err := readClickUpdates(sess.ReadUpdate, conn, deadline, diag)
+	if err != nil {
 		return err
 	}
 	after := sess.Framebuffer()
@@ -231,23 +237,32 @@ func clickAndSnapshot(sess *session.Session, conn net.Conn, deadline time.Time, 
 	}
 	oldSize, newSize := before.Bounds().Size(), after.Bounds().Size()
 	if oldSize != newSize {
-		_, err := fmt.Printf("点击 %v 后：帧缓冲尺寸从 %d×%d 变为 %d×%d，不比较像素\n", click, oldSize.X, oldSize.Y, newSize.X, newSize.Y)
+		_, err = fmt.Printf("点击 %v 后：帧缓冲尺寸从 %d×%d 变为 %d×%d，不比较像素\n", click, oldSize.X, oldSize.Y, newSize.X, newSize.Y)
+	} else {
+		count, area := changedPixels(before, after)
+		percent := 100 * float64(count) / float64(oldSize.X*oldSize.Y)
+		_, err = fmt.Printf("点击 %v 后：变化像素 %d 个（占 %.2f%%），变化区域 %v\n", click, count, percent, area)
+	}
+	if err != nil {
 		return err
 	}
-	count, area := changedPixels(before, after)
-	percent := 100 * float64(count) / float64(oldSize.X*oldSize.Y)
-	_, err := fmt.Printf("点击 %v 后：变化像素 %d 个（占 %.2f%%），变化区域 %v\n", click, count, percent, area)
+	position := "无"
+	if lastCursor != nil {
+		position = lastCursor.String()
+	}
+	_, err = fmt.Fprintf(diag.out, "点击后 Mac 回报的光标位置：%s\n", position)
 	return err
 }
 
-func readClickUpdates(readUpdate func() (session.Update, error), conn net.Conn, overall time.Time) error {
+func readClickUpdates(readUpdate func() (session.Update, error), conn net.Conn, overall time.Time, diag *diagnostics) (*image.Point, error) {
 	stop := time.Now().Add(8 * time.Second)
 	if overall.Before(stop) {
 		stop = overall
 	}
 	if err := conn.SetDeadline(stop); err != nil {
-		return err
+		return nil, err
 	}
+	var lastCursor *image.Point
 	sawPixels := false
 	for time.Now().Before(stop) {
 		update, err := readUpdate()
@@ -255,22 +270,28 @@ func readClickUpdates(readUpdate func() (session.Update, error), conn net.Conn, 
 			break
 		}
 		if err != nil {
-			return err
+			return nil, err
+		}
+		if err := diag.printUpdate(update); err != nil {
+			return nil, err
+		}
+		if update.CursorPos != nil {
+			lastCursor = update.CursorPos
 		}
 		if !sawPixels && len(update.Rects) > 0 {
 			sawPixels = true
 			if settle := time.Now().Add(2 * time.Second); settle.Before(stop) {
 				stop = settle
 				if err := conn.SetDeadline(stop); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
 	}
 	if stop.Equal(overall) {
-		return fmt.Errorf("等待点击后画面超过整体时限：%w", os.ErrDeadlineExceeded)
+		return nil, fmt.Errorf("等待点击后画面超过整体时限：%w", os.ErrDeadlineExceeded)
 	}
-	return nil
+	return lastCursor, nil
 }
 
 func changedPixels(before, after *image.RGBA) (int, image.Rectangle) {

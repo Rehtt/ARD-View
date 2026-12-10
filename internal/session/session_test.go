@@ -8,6 +8,7 @@ import (
 	"image"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func zlibRect(x, y, w, h int, comp []byte) []byte {
 }
 
 func layoutRect(pw, ph, pxw, pxh int) []byte {
-	body := cat(u16(5), u16(pw), u16(ph), u16(pxw), u16(pxh), u32(0xffffffff), u32(0), u16(1), make([]byte, 0x38))
+	body := cat(u16(5), u16(pw), u16(ph), u16(pxw), u16(pxh), u32(7), u32(0x0c), u16(1), make([]byte, 0x38))
 	return cat(rectHdr(0, 0, 0, 0, 1105), u16(len(body)), body)
 }
 
@@ -224,7 +225,8 @@ func TestFullFlow(t *testing.T) {
 	}
 
 	u := mustUpdate(t, sess) // MiscStatus 和 Bell 已在明文阶段处理，这里是布局
-	if u.Layout == nil || *u.Layout != (Layout{32, 16, 64, 32}) || !u.Resized {
+	wantLayout := Layout{PointsWidth: 32, PointsHeight: 16, PixelWidth: 64, PixelHeight: 32, CurrentDisplay: 7, Flags: 0x0c}
+	if u.Layout == nil || *u.Layout != wantLayout || !u.Resized {
 		t.Fatalf("布局更新不符：%+v", u)
 	}
 	if b := sess.Framebuffer().Bounds(); b.Dx() != 64 || b.Dy() != 32 {
@@ -273,6 +275,32 @@ func mustUpdate(t *testing.T, s *Session) Update {
 		t.Fatal(err)
 	}
 	return u
+}
+
+func TestCursorUpdate(t *testing.T) {
+	sess, err := startPair(t, 320, 240, 0, nil, func(m *fakeMac) {
+		m.readN(m.rd, 20+4+44)
+		m.send(fbUpdate(4,
+			rectHdr(100, 200, 0, 0, 1100),
+			cat(rectHdr(4, 5, 28, 40, 1104), u32(1000), u32(3), []byte{1, 2, 3}),
+			cat(rectHdr(0, 0, 0, 0, 1104), u32(1001), u32(0)),
+			rectHdr(101, 202, 0, 0, 1100),
+		))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := mustUpdate(t, sess)
+	if update.CursorPos == nil || *update.CursorPos != image.Pt(101, 202) {
+		t.Fatalf("最后的光标位置：%v，期望 (101,202)", update.CursorPos)
+	}
+	want := []CursorImage{
+		{CacheID: 1000, Store: true, HotX: 4, HotY: 5, Width: 28, Height: 40},
+		{CacheID: 1001},
+	}
+	if !slices.Equal(update.Cursors, want) {
+		t.Fatalf("光标图像：%+v，期望 %+v", update.Cursors, want)
+	}
 }
 
 // 明文阶段的 MiscStatus 和 Bell 应被跳过；这里单独验证记录层内的 MiscStatus 和 Bell 事件。

@@ -66,6 +66,16 @@ func (s ServerInit) Accepts(messageType byte) bool {
 type Layout struct {
 	PointsWidth, PointsHeight int
 	PixelWidth, PixelHeight   int
+	CurrentDisplay            uint32 // 布局正文 +0x0a，0xffffffff 表示全部显示器。
+	// Flags 位于布局正文 +0x0e。实测位 0：虚拟显示器；位 1：可在虚拟和物理显示器之间切换；
+	// 位 2：在控制台上；位 3：登录窗口的锁屏；位 4：登录窗口。
+	Flags uint32
+}
+
+type CursorImage struct {
+	CacheID                   uint32
+	Store                     bool // true：带像素，存入缓存；false：选择已缓存的形状。
+	HotX, HotY, Width, Height int  // 矩形头的 x、y、w、h。
 }
 
 // Update 描述一条服务端消息带来的变化。
@@ -75,6 +85,11 @@ type Update struct {
 	Resized    bool              // 帧缓冲大小变了
 	Bell       bool
 	MiscStatus []uint16 // 本次收到的 MiscStatus 命令
+	// CursorPos 是本条消息里最后一个光标位置矩形（编码 1100）的坐标，没有则为 nil。
+	// 这是 Mac 回报的指针位置，单位为帧缓冲像素。
+	CursorPos *image.Point
+	// Cursors 是本条消息里的光标图像矩形（编码 1104）。
+	Cursors []CursorImage
 }
 
 // Session 是已建立的屏幕共享会话。ReadUpdate 只能在一个 goroutine 里调用；
@@ -398,12 +413,13 @@ loop:
 				return err
 			}
 		case encCursorPos:
+			u.CursorPos = &image.Point{X: rect.x, Y: rect.y}
 		case encDisplayInfo:
 			err = s.skipDisplayInfo()
 		case encRekey:
 			return errors.New("Mac 发起了第二次 rekey，不支持") //nolint:staticcheck // Mac 是专有名词。
 		case encCursorImage:
-			err = s.skipCursorImage()
+			err = s.readCursorImage(rect, u)
 		case encLayout:
 			err = s.readLayout(u)
 		case encVendorKeysym, encKeyboardSrc:
@@ -442,7 +458,7 @@ func (s *Session) skipDisplayInfo() error {
 	return nil
 }
 
-func (s *Session) skipCursorImage() error {
+func (s *Session) readCursorImage(rect rectHeader, u *Update) error {
 	var b [8]byte
 	if _, err := io.ReadFull(s.br, b[:]); err != nil {
 		return fmt.Errorf("读取光标图像：%w", noEOF(err))
@@ -454,6 +470,10 @@ func (s *Session) skipCursorImage() error {
 	if err := discard(s.br, int64(n)); err != nil {
 		return fmt.Errorf("读取光标图像正文：%w", err)
 	}
+	u.Cursors = append(u.Cursors, CursorImage{
+		CacheID: binary.BigEndian.Uint32(b[:4]), Store: n > 0,
+		HotX: rect.x, HotY: rect.y, Width: rect.w, Height: rect.h,
+	})
 	return nil
 }
 
@@ -499,10 +519,12 @@ func (s *Session) readLayout(u *Update) error {
 		return fmt.Errorf("显示布局长度 %d 不足以容纳 %d 个显示器", length, displays)
 	}
 	l := &Layout{
-		PointsWidth:  int(binary.BigEndian.Uint16(body[2:])),
-		PointsHeight: int(binary.BigEndian.Uint16(body[4:])),
-		PixelWidth:   int(binary.BigEndian.Uint16(body[6:])),
-		PixelHeight:  int(binary.BigEndian.Uint16(body[8:])),
+		PointsWidth:    int(binary.BigEndian.Uint16(body[2:])),
+		PointsHeight:   int(binary.BigEndian.Uint16(body[4:])),
+		PixelWidth:     int(binary.BigEndian.Uint16(body[6:])),
+		PixelHeight:    int(binary.BigEndian.Uint16(body[8:])),
+		CurrentDisplay: binary.BigEndian.Uint32(body[0x0a:]),
+		Flags:          binary.BigEndian.Uint32(body[0x0e:]),
 	}
 	if l.PixelWidth != 0 && l.PixelHeight != 0 {
 		if err := checkDimensions("显示布局像素", l.PixelWidth, l.PixelHeight); err != nil {
