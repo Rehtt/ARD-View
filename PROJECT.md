@@ -161,6 +161,9 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 2. 鼠标与滚轮：坐标换算（Contain 黑边、DIP 到帧缓冲像素）、Apple 按键掩码、0x17 滚轮。
    - 真机验证（2026-12-10）：点击位置准确（包括有黑边时），右键菜单、拖拽、框选、滚轮方向和速度都正常。
 3. 键盘：键位映射、按键重复、失焦释放修饰键、中文输入。
+   - 真机验证（2026-12-10）：按住重复、失焦与 Alt+Tab 后修饰键不卡、Tab 和方向键发给 Mac，都正常。
+   - 问题：在 Mac 上切换不了输入法；Win 键和部分组合键被 Windows 截走（需要低级键盘钩子，原计划在第 3 阶段）。
+   - 用户要求第二个预设按 Mac 键盘位置映射：左 Ctrl→Control，左 Win→Option，左 Alt→Command，右 Alt→Command，右 Ctrl→Option。
 4. 远程光标（0x450 STORE/SELECT）和状态栏。
 
 **验收**（在 Windows 上连接 Retina Mac）：

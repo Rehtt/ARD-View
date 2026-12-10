@@ -545,7 +545,7 @@ func TestCtrlCByPreset(t *testing.T) {
 	if err := tt.Click("Ctrl→⌘"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasExactText("Ctrl→Ctrl") {
+	if !tt.HasExactText("Mac 键位") {
 		t.Fatalf("按钮应显示 PC 预设，文字：%q", tt.Texts())
 	}
 	if !tt.Focused("远程画面") {

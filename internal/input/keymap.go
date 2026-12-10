@@ -6,7 +6,7 @@ type Preset int
 const (
 	// PresetMac：Ctrl→Command，Alt→Option，Win→Control。习惯 Mac 快捷键位置（Ctrl+C 复制）。默认值。
 	PresetMac Preset = iota
-	// PresetPC：Ctrl→Control，Alt→Option，Win→Command。按键原样对应。
+	// PresetPC：按 Mac 键盘位置：Ctrl→Control，Win→Option，Alt→Command；右 Ctrl→Option。
 	PresetPC
 )
 
@@ -41,7 +41,10 @@ func Keysym(usage uint16, p Preset) (uint32, bool) {
 	}
 	ctrl, alt, win := [2]uint32{keysymSuperL, keysymSuperR}, [2]uint32{keysymMetaL, keysymMetaR}, [2]uint32{keysymControlL, keysymControlR}
 	if p == PresetPC {
-		ctrl, win = win, ctrl
+		// 按 Mac 键盘位置：Ctrl→Control，Win→Option，Alt→Command；右 Ctrl→Option。
+		ctrl = [2]uint32{keysymControlL, keysymMetaR}
+		alt = [2]uint32{keysymSuperL, keysymSuperR}
+		win = [2]uint32{keysymMetaL, keysymMetaR}
 	}
 	switch usage {
 	case 0xe0:

@@ -329,7 +329,7 @@ func buttonBit(button int) uint8 {
 func (a *activeSession) presetButton() {
 	ui.Button(func() string {
 		if a.preset.Get() == input.PresetPC {
-			return "Ctrl→Ctrl"
+			return "Mac 键位"
 		}
 		return "Ctrl→⌘"
 	}).OnClick(func() {
