@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/rehtt/ard/internal/auth/rsa1"
 	"github.com/rehtt/ard/internal/mvs"
@@ -74,6 +76,9 @@ type Layout struct {
 	// Flags 位于布局正文 +0x0e。实测位 0：虚拟显示器；位 1：可在虚拟和物理显示器之间切换；
 	// 位 2：在控制台上；位 3：登录窗口的锁屏；位 4：登录窗口。
 	Flags uint32
+	// Scale 是当前显示器记录里 +0x08 的服务端缩放系数（当前显示器为 0xffffffff 或找不到时取第一条）。
+	// 不在 (0, 1] 或不是有限数时为 1。
+	Scale float64
 }
 
 type CursorImage struct {
@@ -119,6 +124,35 @@ type Session struct {
 	// Raw/zlib 矩形和 0x3f3 瓦片画在同一块帧缓冲上，"复制前一个/上方瓦片"才能读到 Raw 写入的像素。
 	// 解码、像素写入和 Framebuffer() 的像素访问都在读 goroutine 里进行，不需要额外加锁。
 	dec *mvs.Decoder
+
+	// scaleBits 是生效的服务端缩放系数（math.Float64bits）。读 goroutine 写，发送方法读；0 表示未设置，按 1 处理。
+	scaleBits atomic.Uint64
+}
+
+// scale 返回生效的服务端缩放系数，未收到布局时为 1。
+func (s *Session) scale() float64 {
+	f := math.Float64frombits(s.scaleBits.Load())
+	if !validScale(f) {
+		return 1
+	}
+	return f
+}
+
+func validScale(f float64) bool { return f > 0 && f <= 1 } // NaN 和 Inf 都不满足。
+
+// SetServerScaling 请求 Mac 按 factor（0 < factor ≤ 1）缩小画面后再编码。可从其他 goroutine 调用。
+// 生效以随后的显示布局为准。
+func (s *Session) SetServerScaling(factor float64) error {
+	if !validScale(factor) {
+		return fmt.Errorf("缩放系数 %v 不在 (0, 1] 内", factor)
+	}
+	if !s.ServerInit().Accepts(0x08) {
+		return errors.New("服务端不接受 SetServerScaling 0x08")
+	}
+	msg := make([]byte, 10)
+	msg[0] = 0x08
+	binary.BigEndian.PutUint64(msg[2:], math.Float64bits(factor))
+	return s.send(msg)
 }
 
 // Options 是建立会话的可选项，零值即现有行为（无损 zlib）。
@@ -634,6 +668,8 @@ func (s *Session) readLayout(u *Update) error {
 		CurrentDisplay: binary.BigEndian.Uint32(body[0x0a:]),
 		Flags:          binary.BigEndian.Uint32(body[0x0e:]),
 	}
+	l.Scale = layoutScale(body, displays, l.CurrentDisplay)
+	s.scaleBits.Store(math.Float64bits(l.Scale))
 	if l.PixelWidth != 0 && l.PixelHeight != 0 {
 		if err := checkDimensions("显示布局像素", l.PixelWidth, l.PixelHeight); err != nil {
 			return err
@@ -642,6 +678,25 @@ func (s *Session) readLayout(u *Update) error {
 	}
 	u.Layout = l
 	return nil
+}
+
+// layoutScale 取当前显示器记录（+0x10 为显示器 id）的 +0x08 系数；找不到时取第一条。
+func layoutScale(body []byte, displays int, current uint32) float64 {
+	record := body[layoutHeader:]
+	pick := 0
+	if current != 0xffffffff {
+		for i := 0; i < displays; i++ {
+			if binary.BigEndian.Uint32(record[i*displayRecord+0x10:]) == current {
+				pick = i
+				break
+			}
+		}
+	}
+	f := math.Float64frombits(binary.BigEndian.Uint64(record[pick*displayRecord+0x08:]))
+	if !validScale(f) {
+		return 1
+	}
+	return f
 }
 
 // arm 在收到显示布局后开启服务端推送，并请求一次完整画面。

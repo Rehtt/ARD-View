@@ -22,7 +22,14 @@ func (s *Session) checkPoint(x, y int) error {
 	return nil
 }
 
-// SendPointer 在帧缓冲像素坐标发送当前按键掩码。可从其他 goroutine 调用。
+// scaledCoord 把缩放后帧缓冲里的坐标除以生效系数，四舍五入并夹到 [0, 65535]。
+func scaledCoord(v int, scale float64) uint16 {
+	return uint16(min(max(math.Round(float64(v)/scale), 0), 65535))
+}
+
+// SendPointer 发送当前按键掩码。x、y 是当前（可能已被服务端缩放的）帧缓冲像素坐标，
+// 按当前帧缓冲检查范围；Mac 按缩放前的像素读指针，所以发送前除以生效系数并四舍五入，夹到 [0, 65535]。
+// 可从其他 goroutine 调用。
 func (s *Session) SendPointer(mask uint8, x, y int) error {
 	if mask&^(ButtonLeft|ButtonRight|ButtonMiddle) != 0 {
 		return fmt.Errorf("不支持的指针掩码 0x%02x", mask)
@@ -31,8 +38,9 @@ func (s *Session) SendPointer(mask uint8, x, y int) error {
 		return err
 	}
 	msg := [6]byte{0x05, mask}
-	binary.BigEndian.PutUint16(msg[2:4], uint16(x))
-	binary.BigEndian.PutUint16(msg[4:6], uint16(y))
+	scale := s.scale()
+	binary.BigEndian.PutUint16(msg[2:4], scaledCoord(x, scale))
+	binary.BigEndian.PutUint16(msg[4:6], scaledCoord(y, scale))
 	return s.send(msg[:])
 }
 
@@ -46,7 +54,8 @@ func (s *Session) SendKey(keysym uint32, down bool) error {
 	return s.send(msg[:])
 }
 
-// SendScroll 在帧缓冲像素坐标发送滚轮事件；点增量向右、向下为正。可从其他 goroutine 调用。
+// SendScroll 发送滚轮事件；点增量向右、向下为正。x、y 是当前（可能已被服务端缩放的）帧缓冲像素坐标，
+// 换算规则与 SendPointer 相同（除以生效系数、四舍五入、夹到 [0, 65535]）。可从其他 goroutine 调用。
 func (s *Session) SendScroll(dx, dy, x, y int) error {
 	if !s.ServerInit().Accepts(0x17) {
 		return errors.New("服务端不接受滚轮事件 0x17")
@@ -66,7 +75,8 @@ func (s *Session) SendScroll(dx, dy, x, y int) error {
 		binary.BigEndian.PutUint32(msg[26+4*axis:], uint32(points))
 	}
 	binary.BigEndian.PutUint32(msg[50:54], 2)
-	binary.BigEndian.PutUint16(msg[54:56], uint16(x))
-	binary.BigEndian.PutUint16(msg[56:58], uint16(y))
+	scale := s.scale()
+	binary.BigEndian.PutUint16(msg[54:56], scaledCoord(x, scale))
+	binary.BigEndian.PutUint16(msg[56:58], scaledCoord(y, scale))
 	return s.send(msg[:])
 }
