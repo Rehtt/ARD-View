@@ -1,0 +1,79 @@
+package input
+
+// Preset 决定 PC 修饰键发成哪个 Mac 修饰键。
+type Preset int
+
+const (
+	// PresetMac：Ctrl→Command，Alt→Option，Win→Control。习惯 Mac 快捷键位置（Ctrl+C 复制）。默认值。
+	PresetMac Preset = iota
+	// PresetPC：Ctrl→Control，Alt→Option，Win→Command。按键原样对应。
+	PresetPC
+)
+
+// X11 修饰键 keysym。Mac 端 Meta 是 Option，Super 是 Command。
+const (
+	keysymControlL = 0xffe3
+	keysymControlR = 0xffe4
+	keysymMetaL    = 0xffe7
+	keysymMetaR    = 0xffe8
+	keysymSuperL   = 0xffeb
+	keysymSuperR   = 0xffec
+)
+
+// Keysym 返回 USB HID usage（键盘页 0x07）对应的 X11 keysym，未知键返回 0, false。
+// 字符键按不带 Shift 的美式布局给出，Shift 作为单独的修饰键发送。
+func Keysym(usage uint16, p Preset) (uint32, bool) {
+	u := uint32(usage)
+	switch {
+	case u >= 0x04 && u <= 0x1d: // A–Z
+		return 0x61 + (u - 0x04), true
+	case u >= 0x1e && u <= 0x26: // 1–9
+		return 0x31 + (u - 0x1e), true
+	case u >= 0x3a && u <= 0x45: // F1–F12
+		return 0xffbe + (u - 0x3a), true
+	case u >= 0x68 && u <= 0x73: // F13–F24
+		return 0xffca + (u - 0x68), true
+	case u >= 0x59 && u <= 0x61: // 小键盘 1–9
+		return 0xffb1 + (u - 0x59), true
+	}
+	if ks, ok := fixedKeysyms[usage]; ok {
+		return ks, true
+	}
+	ctrl, alt, win := [2]uint32{keysymSuperL, keysymSuperR}, [2]uint32{keysymMetaL, keysymMetaR}, [2]uint32{keysymControlL, keysymControlR}
+	if p == PresetPC {
+		ctrl, win = win, ctrl
+	}
+	switch usage {
+	case 0xe0:
+		return ctrl[0], true
+	case 0xe4:
+		return ctrl[1], true
+	case 0xe2:
+		return alt[0], true
+	case 0xe6:
+		return alt[1], true
+	case 0xe3:
+		return win[0], true
+	case 0xe7:
+		return win[1], true
+	}
+	return 0, false
+}
+
+// IsModifier 报告 usage 是否修饰键（Ctrl、Shift、Alt、Win，左右），释放时修饰键排在后面。
+func IsModifier(usage uint16) bool {
+	return usage >= 0xe0 && usage <= 0xe7
+}
+
+var fixedKeysyms = map[uint16]uint32{
+	0x27: 0x30, 0x28: 0xff0d, 0x29: 0xff1b, 0x2a: 0xff08, 0x2b: 0xff09, 0x2c: 0x20,
+	0x2d: 0x2d, 0x2e: 0x3d, 0x2f: 0x5b, 0x30: 0x5d, 0x31: 0x5c,
+	0x33: 0x3b, 0x34: 0x27, 0x35: 0x60, 0x36: 0x2c, 0x37: 0x2e, 0x38: 0x2f,
+	0x39: 0xffe5,
+	0x49: 0xff63, 0x4a: 0xff50, 0x4b: 0xff55, 0x4c: 0xffff, 0x4d: 0xff57, 0x4e: 0xff56,
+	0x4f: 0xff53, 0x50: 0xff51, 0x51: 0xff54, 0x52: 0xff52,
+	0x53: 0xff7f, 0x54: 0xffaf, 0x55: 0xffaa, 0x56: 0xffad, 0x57: 0xffab, 0x58: 0xff8d,
+	0x62: 0xffb0, 0x63: 0xffae, 0x67: 0xffbd,
+	0x64: 0x3c,
+	0xe1: 0xffe1, 0xe5: 0xffe2,
+}

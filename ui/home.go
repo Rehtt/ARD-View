@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,7 @@ type Remote interface {
 	ServerInit() session.ServerInit
 	SendPointer(mask uint8, x, y int) error
 	SendScroll(dx, dy, x, y int) error
+	SendKey(keysym uint32, down bool) error
 	Close() error
 }
 
@@ -52,11 +54,20 @@ type activeSession struct {
 	fbW, fbH int          // 最近一次拿到的帧尺寸，0 表示还没有帧
 	scrollX  float32      // 滚轮的小数余数（点）
 	scrollY  float32
+
+	preset *ui.Signal[input.Preset] // 修饰键预设
+	// keys 是已按下的键：HID usage → 按下时发出的 keysym。抬起时用记下的 keysym，
+	// 因为预设可能在按住期间被切换。
+	keys map[uint16]uint32
+	img  ui.Element // 画面元素，切换预设后把焦点还给它
 }
 
 func (a *activeSession) close() {
 	if !a.closed {
 		a.closed = true
+		// 会话关闭时只清表、不补发抬起：队列随即关闭，连接也要断了，
+		// Mac 会在会话结束时自己释放按键。
+		clear(a.keys)
 		a.queue.Close()
 		_ = a.remote.Close()
 	}
@@ -89,6 +100,8 @@ func App(dial Dialer) func() {
 				remote: r,
 				bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:  input.NewQueue(r),
+				preset: ui.NewSignal(input.PresetMac),
+				keys:   map[uint16]uint32{},
 			}
 			go func() {
 				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
@@ -192,6 +205,9 @@ func App(dial Dialer) func() {
 						return ""
 					})
 					ui.Spacer()
+					if a := current.Peek(); a != nil {
+						a.presetButton()
+					}
 					ui.Button("断开").OnClick(disconnect)
 				})
 				ui.Dynamic(func() {
@@ -199,8 +215,12 @@ func App(dial Dialer) func() {
 					if a == nil {
 						return
 					}
-					img := ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill))
+					// 画面元素可聚焦但不是文本输入元素，本地不弹输入法；
+					// 中文输入用 Mac 自己的输入法。
+					img := ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
+					a.img = img
 					a.bindMouse(img)
+					a.bindKeyboard(img)
 				})
 			})
 		}, func() {
@@ -303,4 +323,93 @@ func buttonBit(button int) uint8 {
 		return session.ButtonMiddle
 	}
 	return 0
+}
+
+// presetButton 是顶栏的修饰键预设切换按钮。
+func (a *activeSession) presetButton() {
+	ui.Button(func() string {
+		if a.preset.Get() == input.PresetPC {
+			return "Ctrl→Ctrl"
+		}
+		return "Ctrl→⌘"
+	}).OnClick(func() {
+		// 先按旧预设放开按住的键，避免卡住旧映射的修饰键。
+		a.releaseAll()
+		if a.preset.Peek() == input.PresetMac {
+			a.preset.Set(input.PresetPC)
+		} else {
+			a.preset.Set(input.PresetMac)
+		}
+		a.img.Focus()
+	})
+}
+
+// bindKeyboard 把画面元素上的按键按物理位置（HID usage）发给 Mac。
+// 处理器都在主线程，只入队，不做网络 IO；没有帧时不发送。
+func (a *activeSession) bindKeyboard(img ui.Element) {
+	img.OnKey(func(ev ui.KeyEvent) bool {
+		usage := uint16(ev.Code)
+		keysym, ok := input.Keysym(usage, a.preset.Peek())
+		if !ok {
+			return false
+		}
+		// 已知的键一律拿走，Tab、方向键、Alt 不再被 mygo 用来移动焦点或打开菜单。
+		if a.closed || a.fbW == 0 || a.fbH == 0 {
+			return true
+		}
+		if old, held := a.keys[usage]; held {
+			// 漏了抬起，或系统自动重复（Mac 不会自己重复按住的键）：先抬起再按下。
+			a.queue.Key(old, false)
+		}
+		a.queue.Key(keysym, true)
+		a.keys[usage] = keysym
+		return true
+	})
+	img.OnKeyUp(func(ev ui.KeyEvent) bool {
+		usage := uint16(ev.Code)
+		keysym, held := a.keys[usage]
+		if !held {
+			return false
+		}
+		delete(a.keys, usage)
+		a.queue.Key(keysym, false)
+		return true
+	})
+	// 焦点离开画面（含窗口失去键盘，此时焦点元素失焦）后，平台的抬起事件可能收不到，主动释放。
+	img.OnFocus(func(on bool) {
+		if !on {
+			a.releaseAll()
+		}
+	})
+	// 窗口不再是激活窗口时同样释放。
+	active := ui.Current().WindowActive()
+	ui.Effect(func() {
+		if !active.Get() {
+			a.releaseAll()
+		}
+	})
+}
+
+// releaseAll 对已按下的键各发一次抬起（先非修饰键，再修饰键）并清空表。
+func (a *activeSession) releaseAll() {
+	if len(a.keys) == 0 {
+		return
+	}
+	usages := make([]uint16, 0, len(a.keys))
+	for u := range a.keys {
+		usages = append(usages, u)
+	}
+	slices.SortFunc(usages, func(x, y uint16) int {
+		if mx, my := input.IsModifier(x), input.IsModifier(y); mx != my {
+			if mx {
+				return 1
+			}
+			return -1
+		}
+		return int(x) - int(y)
+	})
+	for _, u := range usages {
+		a.queue.Key(a.keys[u], false)
+	}
+	clear(a.keys)
 }

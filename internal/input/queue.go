@@ -6,10 +6,14 @@ import "sync"
 type Sender interface {
 	SendPointer(mask uint8, x, y int) error
 	SendScroll(dx, dy, x, y int) error
+	SendKey(keysym uint32, down bool) error
 }
 
 type event struct {
 	scroll bool
+	key    bool // 键盘事件，不合并
+	keysym uint32
+	down   bool
 	change bool // 按键状态变化的事件，不接受合并
 	mask   uint8
 	dx, dy int
@@ -41,7 +45,7 @@ func (q *Queue) Pointer(mask uint8, x, y int) {
 	// 按键状态变化的事件（按下、抬起）自身不可被合并，也不吸收后面的移动。
 	change := mask != q.lastMask
 	q.lastMask = mask
-	if n := len(q.events); !change && n > 0 && !q.events[n-1].scroll && !q.events[n-1].change && q.events[n-1].mask == mask {
+	if n := len(q.events); !change && n > 0 && !q.events[n-1].scroll && !q.events[n-1].key && !q.events[n-1].change && q.events[n-1].mask == mask {
 		q.events[n-1].x, q.events[n-1].y = x, y
 	} else {
 		q.events = append(q.events, event{mask: mask, change: change, x: x, y: y})
@@ -57,6 +61,17 @@ func (q *Queue) Scroll(dx, dy, x, y int) {
 		return
 	}
 	q.events = append(q.events, event{scroll: true, dx: dx, dy: dy, x: x, y: y})
+	q.wake()
+}
+
+// Key 入队一个键盘事件，不合并。它前后的指针事件也不会跨过它合并。
+func (q *Queue) Key(keysym uint32, down bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return
+	}
+	q.events = append(q.events, event{key: true, keysym: keysym, down: down})
 	q.wake()
 }
 
@@ -92,7 +107,9 @@ func (q *Queue) Run() error {
 			continue
 		}
 		var err error
-		if ev.scroll {
+		if ev.key {
+			err = q.s.SendKey(ev.keysym, ev.down)
+		} else if ev.scroll {
 			err = q.s.SendScroll(ev.dx, ev.dy, ev.x, ev.y)
 		} else {
 			err = q.s.SendPointer(ev.mask, ev.x, ev.y)

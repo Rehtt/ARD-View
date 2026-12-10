@@ -1,4 +1,4 @@
-// Package input 提供鼠标输入的坐标换算和发送队列，不依赖 UI 库。
+// Package input 提供键鼠输入的坐标换算和发送队列，不依赖 UI 库。
 package input
 
 import "math"

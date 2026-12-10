@@ -25,7 +25,9 @@ type fakeRemote struct {
 
 	mu    sync.Mutex
 	sent  []sentEvent
-	noScr bool // 为真时 ServerInit 不声明接受滚轮
+	keys  []keyCall // 与 sent 分开记录；顺序检查见 order
+	order []string  // 键盘和指针调用的先后
+	noScr bool      // 为真时 ServerInit 不声明接受滚轮
 }
 
 // sentEvent 记录一次 SendPointer 或 SendScroll 调用。
@@ -36,9 +38,30 @@ type sentEvent struct {
 	x, y   int
 }
 
+// keyCall 记录一次 SendKey 调用。
+type keyCall struct {
+	keysym uint32
+	down   bool
+}
+
+func (f *fakeRemote) SendKey(keysym uint32, down bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, keyCall{keysym, down})
+	f.order = append(f.order, "key")
+	return nil
+}
+
+func (f *fakeRemote) keyCalls() []keyCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]keyCall(nil), f.keys...)
+}
+
 func (f *fakeRemote) SendPointer(mask uint8, x, y int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.order = append(f.order, "pointer")
 	f.sent = append(f.sent, sentEvent{mask: mask, x: x, y: y})
 	return nil
 }
@@ -46,14 +69,25 @@ func (f *fakeRemote) SendPointer(mask uint8, x, y int) error {
 func (f *fakeRemote) SendScroll(dx, dy, x, y int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.order = append(f.order, "scroll")
 	f.sent = append(f.sent, sentEvent{scroll: true, dx: dx, dy: dy, x: x, y: y})
 	return nil
 }
 
+// events 返回已收到的指针和滚轮事件，相邻且完全相同（mask、坐标都相同）的指针事件折叠成一条。
+// tester 的悬停移动和按下前的移动是否被 Queue 合并取决于发送 goroutine 的时序，
+// 折叠后断言不依赖时序；按下、抬起的 mask 与坐标不受影响。滚轮事件不折叠。
 func (f *fakeRemote) events() []sentEvent {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]sentEvent(nil), f.sent...)
+	var out []sentEvent
+	for _, e := range f.sent {
+		if n := len(out); n > 0 && !e.scroll && out[n-1] == e {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func newFakeRemote() *fakeRemote {
@@ -429,4 +463,176 @@ func TestClickBeforeFirstFrameIgnored(t *testing.T) {
 	if e := r.events(); len(e) != 0 {
 		t.Fatalf("没有帧时不应发送：%+v", e)
 	}
+}
+
+// 键盘测试用 tt.CodeDown 和 tt.CodeUp：它们按物理位置（KeyEvent.Code）发键。
+// tt.Key、KeyPress、KeyRepeat、KeyRelease 只设置 Key 和 Physical，不设置 Code，
+// 在真实 Windows 后端里 Code 是由扫描码填充的，所以这里不能用前几个。
+
+// waitKeys 反复运行帧，直到假 Remote 收到 n 个键盘调用。
+func waitKeys(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []keyCall {
+	t.Helper()
+	until(t, tt, "发送键盘事件", func() bool { return len(r.keyCalls()) >= n })
+	return r.keyCalls()
+}
+
+// settleKeys 让发送 goroutine 有机会发完已入队的事件，再返回已发送的键盘调用。
+func settleKeys(tt *ui.Tester, r *fakeRemote) []keyCall {
+	for i := 0; i < 2000; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	return r.keyCalls()
+}
+
+func sameKeys(got, want []keyCall) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func checkKeys(t *testing.T, got, want []keyCall) {
+	t.Helper()
+	if !sameKeys(got, want) {
+		t.Fatalf("键盘调用 %#v，期望 %#v", got, want)
+	}
+}
+
+func TestKeyboardFocusAfterFrame(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	if !tt.Focused("远程画面") {
+		t.Fatal("画面元素应获得焦点")
+	}
+	// 点击画面后焦点仍在它上面。
+	box, _ := tt.Find("远程画面")
+	tt.PressButton(box.Center(), 0, 1)
+	tt.ReleaseButton(box.Center(), 0)
+	if !tt.Focused("远程画面") {
+		t.Fatal("点击后焦点应留在画面元素上")
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("画面元素不应是文本输入元素")
+	}
+}
+
+func TestKeyPressAndRelease(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(0, ui.CodeKeyA)
+	tt.CodeUp(0, ui.CodeKeyA)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0x61, true}, {0x61, false}})
+}
+
+func TestCtrlCByPreset(t *testing.T) {
+	ctrlC := func(tt *ui.Tester) {
+		tt.CodeDown(ui.Ctrl, ui.CodeControlLeft)
+		tt.CodeDown(ui.Ctrl, ui.CodeKeyC)
+		tt.CodeUp(ui.Ctrl, ui.CodeKeyC)
+		tt.CodeUp(0, ui.CodeControlLeft)
+	}
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	ctrlC(tt)
+	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffeb, true}, {0x63, true}, {0x63, false}, {0xffeb, false}})
+
+	if err := tt.Click("Ctrl→⌘"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasExactText("Ctrl→Ctrl") {
+		t.Fatalf("按钮应显示 PC 预设，文字：%q", tt.Texts())
+	}
+	if !tt.Focused("远程画面") {
+		t.Fatal("切换预设后焦点应回到画面")
+	}
+	ctrlC(tt)
+	got := waitKeys(t, tt, r, 8)
+	checkKeys(t, got[4:], []keyCall{{0xffe3, true}, {0x63, true}, {0x63, false}, {0xffe3, false}})
+}
+
+func TestAltLeftIsMeta(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(ui.Alt, ui.CodeAltLeft)
+	tt.CodeUp(0, ui.CodeAltLeft)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe7, true}, {0xffe7, false}})
+}
+
+func TestKeyRepeatReleasesThenPresses(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(0, ui.CodeKeyA)
+	// 自动重复在 Windows 上是同一个键再次按下，已在表里。
+	tt.CodeDown(0, ui.CodeKeyA)
+	tt.CodeUp(0, ui.CodeKeyA)
+	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0x61, true}, {0x61, false}, {0x61, true}, {0x61, false}})
+}
+
+func TestTabAndArrowsTaken(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	for _, tc := range []struct {
+		code   ui.KeyCode
+		keysym uint32
+	}{{ui.CodeTab, 0xff09}, {ui.CodeArrowLeft, 0xff51}, {ui.CodeArrowUp, 0xff52}} {
+		if !tt.CodeDown(0, tc.code) {
+			t.Fatalf("按键 %#x 应被画面拿走", tc.code)
+		}
+		tt.CodeUp(0, tc.code)
+		if !tt.Focused("远程画面") {
+			t.Fatalf("按键 %#x 后焦点离开了画面", tc.code)
+		}
+		_ = tc.keysym
+	}
+	want := []keyCall{{0xff09, true}, {0xff09, false}, {0xff51, true}, {0xff51, false}, {0xff52, true}, {0xff52, false}}
+	checkKeys(t, waitKeys(t, tt, r, 6), want)
+}
+
+func TestWindowBlurReleasesAll(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(ui.Shift, ui.CodeShiftLeft)
+	tt.CodeDown(ui.Shift, ui.CodeKeyA)
+	tt.SetFocused(false)
+	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffe1, true}, {0x61, true}, {0x61, false}, {0xffe1, false}})
+	// 窗口回来后平台补发的抬起不再重复发送。
+	tt.SetFocused(true)
+	tt.CodeUp(0, ui.CodeKeyA)
+	tt.CodeUp(0, ui.CodeShiftLeft)
+	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe1, true}, {0x61, true}, {0x61, false}, {0xffe1, false}})
+}
+
+func TestPresetSwitchReleasesHeldModifier(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(ui.Ctrl, ui.CodeControlLeft)
+	if err := tt.Click("Ctrl→⌘"); err != nil {
+		t.Fatal(err)
+	}
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffeb, true}, {0xffeb, false}})
+	tt.CodeUp(0, ui.CodeControlLeft)
+	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffeb, true}, {0xffeb, false}})
+}
+
+func TestKeyBeforeFirstFrameIgnored(t *testing.T) {
+	tt, r := connectOK(t)
+	tt.CodeDown(0, ui.CodeKeyA)
+	tt.CodeUp(0, ui.CodeKeyA)
+	if k := settleKeys(tt, r); len(k) != 0 {
+		t.Fatalf("没有帧时不应发送：%+v", k)
+	}
+}
+
+func TestWindowInactiveReleasesAll(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(0, ui.CodeKeyA)
+	tt.SetWindowActive(false)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0x61, true}, {0x61, false}})
 }

@@ -8,7 +8,8 @@ import (
 
 type call struct {
 	scroll bool
-	a, b   int // 指针：mask, 0；滚轮：dx, dy
+	key    bool // 键盘：a 为 keysym，b 为 1 表示按下
+	a, b   int  // 指针：mask, 0；滚轮：dx, dy
 	x, y   int
 }
 
@@ -29,6 +30,18 @@ func (f *fakeSender) SendPointer(mask uint8, x, y int) error {
 func (f *fakeSender) SendScroll(dx, dy, x, y int) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, call{scroll: true, a: dx, b: dy, x: x, y: y})
+	err := f.err
+	f.mu.Unlock()
+	return err
+}
+
+func (f *fakeSender) SendKey(keysym uint32, down bool) error {
+	f.mu.Lock()
+	b := 0
+	if down {
+		b = 1
+	}
+	f.calls = append(f.calls, call{key: true, a: int(keysym), b: b})
 	err := f.err
 	f.mu.Unlock()
 	return err
@@ -184,5 +197,50 @@ func TestConcurrentLastEventSent(t *testing.T) {
 	last := c[len(c)-2]
 	if last.x != n {
 		t.Fatalf("最后一个移动应为 %d，得到 %+v", n, last)
+	}
+}
+
+func TestKeyMixedOrderKept(t *testing.T) {
+	got := runAll(t, func(q *Queue) {
+		q.Pointer(0, 1, 1)
+		q.Key(0x61, true)
+		q.Scroll(0, 5, 1, 1)
+		q.Key(0x61, true) // 不合并，即使完全相同
+		q.Key(0x61, false)
+		q.Pointer(0, 2, 2)
+	})
+	want := []call{
+		{a: 0, x: 1, y: 1}, {key: true, a: 0x61, b: 1}, {scroll: true, b: 5, x: 1, y: 1},
+		{key: true, a: 0x61, b: 1}, {key: true, a: 0x61, b: 0}, {a: 0, x: 2, y: 2},
+	}
+	if !equal(got, want) {
+		t.Fatalf("得到 %+v", got)
+	}
+}
+
+func TestKeyBlocksPointerMerge(t *testing.T) {
+	got := runAll(t, func(q *Queue) {
+		q.Pointer(0, 1, 1)
+		q.Pointer(0, 2, 2) // 与上一条合并
+		q.Key(0xffe1, true)
+		q.Pointer(0, 3, 3) // 不能并入 Key 之前的移动
+		q.Pointer(0, 4, 4) // 与上一条合并
+	})
+	want := []call{{a: 0, x: 2, y: 2}, {key: true, a: 0xffe1, b: 1}, {a: 0, x: 4, y: 4}}
+	if !equal(got, want) {
+		t.Fatalf("得到 %+v", got)
+	}
+}
+
+func TestKeyAfterCloseDropped(t *testing.T) {
+	f := &fakeSender{}
+	q := NewQueue(f)
+	q.Close()
+	q.Key(0x61, true)
+	if err := q.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.got()); n != 0 {
+		t.Fatalf("Close 后不应发送，得到 %d 条", n)
 	}
 }
