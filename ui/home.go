@@ -23,6 +23,8 @@ type Remote interface {
 	Framebuffer() *image.RGBA
 	ServerInit() session.ServerInit
 	RTT() (time.Duration, bool)
+	// BytesRead 返回累计收到的字节数；不提供统计时 ok 为 false。
+	BytesRead() (uint64, bool)
 	SendPointer(mask uint8, x, y int) error
 	SendScroll(dx, dy, x, y int) error
 	SendKey(keysym uint32, down bool) error
@@ -51,8 +53,9 @@ type activeSession struct {
 	name   string
 	closed bool
 
-	stats       *ui.Signal[string]
+	stats       *ui.Signal[statsText]
 	frameCount  int
+	lastBytes   uint64 // 上一次统计时的累计字节数
 	cancelStats func()
 
 	queue   *input.Queue            // 鼠标事件发送队列，由独立 goroutine 发送
@@ -85,7 +88,43 @@ func (a *activeSession) close() {
 	}
 }
 
+// statsText 是最近一次统计的三项文字，空串表示还没有统计值。
+type statsText struct{ fps, latency, speed string }
+
+// showStats 是顶栏统计项的显示开关，属于 App，断开重连后保持。
+type showStats struct{ fps, latency, speed *ui.Signal[bool] }
+
+// headerText 拼出顶栏文字：隐藏的项连同前面的分隔符一起省略。
+func headerText(info string, st statsText, show showStats) string {
+	if st.fps == "" {
+		return info
+	}
+	var b strings.Builder
+	b.WriteString(info)
+	if show.fps.Get() {
+		b.WriteString(" · " + st.fps)
+	}
+	if show.latency.Get() {
+		b.WriteString(" · " + st.latency)
+	}
+	if show.speed.Get() {
+		b.WriteString(" · " + st.speed)
+	}
+	return b.String()
+}
+
+func formatSpeed(n uint64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("网速 %d B/s", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("网速 %.1f KB/s", float64(n)/1024)
+	}
+	return fmt.Sprintf("网速 %.1f MB/s", float64(n)/(1024*1024))
+}
+
 func (a *activeSession) startStats(c *ui.Context) {
+	a.lastBytes, _ = a.remote.BytesRead()
 	var tick func()
 	tick = func() {
 		if a.closed {
@@ -99,11 +138,35 @@ func (a *activeSession) startStats(c *ui.Context) {
 				latency = fmt.Sprintf("%d ms", rtt.Round(time.Millisecond).Milliseconds())
 			}
 		}
-		a.stats.Set(fmt.Sprintf(" · %d 帧/秒 · 延迟 %s", a.frameCount, latency))
+		speed := "网速 --"
+		if n, ok := a.remote.BytesRead(); ok {
+			speed = formatSpeed(n - a.lastBytes)
+			a.lastBytes = n
+		}
+		a.stats.Set(statsText{
+			fps:     fmt.Sprintf("%d 帧/秒", a.frameCount),
+			latency: "延迟 " + latency,
+			speed:   speed,
+		})
 		a.frameCount = 0
 		a.cancelStats = c.After(time.Second, tick)
 	}
 	a.cancelStats = c.After(time.Second, tick)
+}
+
+// statsMenuButton 是顶栏的统计项显示菜单。
+func (a *activeSession) statsMenuButton(show showStats) {
+	ui.MenuButton("状态", func(m *ui.Menu) {
+		toggle := func(name string, sig *ui.Signal[bool]) {
+			m.Item(name).Checked(sig.Peek()).OnClick(func() {
+				sig.Set(!sig.Peek())
+				a.img.Focus()
+			})
+		}
+		toggle("帧率", show.fps)
+		toggle("延迟", show.latency)
+		toggle("网速", show.speed)
+	})
 }
 
 // App 返回使用 dial 建立连接的根视图。
@@ -117,6 +180,7 @@ func App(dial Dialer) func() {
 		errText := ui.NewSignal("")
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
+		show := showStats{ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)}
 
 		dialCtx, cancelDial := context.WithCancel(context.Background())
 		viewGone := false
@@ -131,7 +195,7 @@ func App(dial Dialer) func() {
 		start := func(r Remote) {
 			a := &activeSession{
 				remote:      r,
-				stats:       ui.NewSignal(""),
+				stats:       ui.NewSignal(statsText{}),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
 				preset:      ui.NewSignal(input.PresetMac),
@@ -244,12 +308,13 @@ func App(dial Dialer) func() {
 				ui.Row().Style(s.Gap(8), s.Padding(s.Pad(6, 8))).Children(func() {
 					ui.Text(func() string {
 						if a := current.Get(); a != nil {
-							return a.info.Get() + a.stats.Get()
+							return headerText(a.info.Get(), a.stats.Get(), show)
 						}
 						return ""
 					})
 					ui.Spacer()
 					if a := current.Peek(); a != nil {
+						a.statsMenuButton(show)
 						a.presetButton()
 					}
 					ui.Button("断开").OnClick(disconnect)

@@ -26,13 +26,27 @@ type fakeRemote struct {
 	fb      *image.RGBA
 	closes  atomic.Int32
 
-	mu    sync.Mutex
-	sent  []sentEvent
-	keys  []keyCall // 与 sent 分开记录；顺序检查见 order
-	order []string  // 键盘和指针调用的先后
-	noScr bool      // 为真时 ServerInit 不声明接受滚轮
-	rtt   time.Duration
-	rttOK bool
+	mu      sync.Mutex
+	sent    []sentEvent
+	keys    []keyCall // 与 sent 分开记录；顺序检查见 order
+	order   []string  // 键盘和指针调用的先后
+	noScr   bool      // 为真时 ServerInit 不声明接受滚轮
+	rtt     time.Duration
+	rttOK   bool
+	bytes   uint64
+	bytesOK bool
+}
+
+func (f *fakeRemote) BytesRead() (uint64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bytes, f.bytesOK
+}
+
+func (f *fakeRemote) setBytes(n uint64, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bytes, f.bytesOK = n, ok
 }
 
 func (f *fakeRemote) RTT() (time.Duration, bool) {
@@ -321,28 +335,28 @@ func TestSessionStats(t *testing.T) {
 		t.Fatalf("首秒内不应有帧率，实际：%q", tt.Texts())
 	}
 	nextTick()
-	checkHeader("测试Mac 8×6 · 0 帧/秒 · 延迟 --")
+	checkHeader("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 --")
 
 	remote.setRTT(3400*time.Microsecond, true)
 	for width := 16; width <= 18; width++ {
 		withFrame(t, tt, remote, width, 12)
 	}
 	nextTick()
-	checkHeader("测试Mac 18×12 · 3 帧/秒 · 延迟 3 ms")
+	checkHeader("测试Mac 18×12 · 3 帧/秒 · 延迟 3 ms · 网速 --")
 
 	remote.setRTT(500*time.Microsecond, true)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 <1 ms")
+	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 <1 ms · 网速 --")
 	remote.setRTT(3500*time.Microsecond, true)
 	// 在主线程取帧前连续发布两次，只有最后一次会交给 Bitmap.Update。
 	update := session.Update{Rects: []image.Rectangle{remote.fb.Rect}}
 	remote.updates <- update
 	sendUpdate(tt, remote, update)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 1 帧/秒 · 延迟 4 ms")
+	checkHeader("测试Mac 18×12 · 1 帧/秒 · 延迟 4 ms · 网速 --")
 	remote.setRTT(0, false)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 --")
+	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 -- · 网速 --")
 
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
@@ -795,4 +809,117 @@ func TestWindowInactiveReleasesAll(t *testing.T) {
 	tt.CodeDown(0, ui.CodeKeyA)
 	tt.SetWindowActive(false)
 	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0x61, true}, {0x61, false}})
+}
+
+// 菜单项的勾选状态，按标签。
+func menuChecked(t *testing.T, tt *ui.Tester) map[string]bool {
+	t.Helper()
+	m := tt.SystemMenu()
+	if m == nil {
+		t.Fatal("菜单未打开")
+	}
+	out := map[string]bool{}
+	for _, it := range m.Items {
+		out[it.Label] = it.Checked
+	}
+	return out
+}
+
+func TestSessionSpeedAndToggles(t *testing.T) {
+	tt, remote := connectOK(t)
+	defer tt.Close()
+	check := func(want string) {
+		t.Helper()
+		if !tt.HasExactText(want) {
+			t.Fatalf("期望顶栏 %q，实际：%q", want, tt.Texts())
+		}
+	}
+	nextTick := func() {
+		t.Helper()
+		remaining, ok := tt.NextTimer()
+		if !ok || tt.Timers() != 1 {
+			t.Fatalf("期望一个统计定时器，实际：%d", tt.Timers())
+		}
+		tt.Advance(remaining)
+	}
+	var total uint64
+	add := func(n uint64) { total += n; remote.setBytes(total, true) }
+	// 会话开始时假 Remote 的计数为 0（基准），之后才开始提供统计。
+	tt.Advance(900 * time.Millisecond) // 与 TestSessionStats 一致，先越过初始的其它定时器
+	add(500)
+	nextTick()
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 500 B/s")
+	add(1536)
+	nextTick()
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 1.5 KB/s")
+	add(3 * 1024 * 1024)
+	nextTick()
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 3.0 MB/s")
+	nextTick()
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 0 B/s")
+
+	toggle := func(label string, wantChecked map[string]bool) {
+		t.Helper()
+		if err := tt.Click("状态"); err != nil {
+			t.Fatal(err)
+		}
+		got := menuChecked(t, tt)
+		for k, v := range wantChecked {
+			if got[k] != v {
+				t.Fatalf("菜单勾选 %q = %v，期望 %v（全部：%v）", k, got[k], v, got)
+			}
+		}
+		if err := tt.ChooseMenuItem(label); err != nil {
+			t.Fatal(err)
+		}
+		if !tt.Focused("远程画面") {
+			t.Fatal("切换后画面应有焦点")
+		}
+	}
+	toggle("帧率", map[string]bool{"帧率": true, "延迟": true, "网速": true})
+	check("测试Mac 8×6 · 延迟 -- · 网速 0 B/s")
+	toggle("延迟", map[string]bool{"帧率": false, "延迟": true, "网速": true})
+	toggle("网速", map[string]bool{"帧率": false, "延迟": false, "网速": true})
+	check("测试Mac 8×6")
+	toggle("网速", map[string]bool{"帧率": false, "延迟": false, "网速": false})
+	check("测试Mac 8×6 · 网速 0 B/s")
+
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	if count := tt.Timers(); count != 0 {
+		t.Fatalf("断开后仍有 %d 个定时器", count)
+	}
+}
+
+func TestStatsTogglesSurviveReconnect(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	defer tt.Close()
+	fill(t, tt)
+	connect := func() *fakeRemote {
+		t.Helper()
+		r := newFakeRemote()
+		reply <- func() (Remote, error) { return r, nil }
+		if err := tt.Click("连接"); err != nil {
+			t.Fatal(err)
+		}
+		<-dialed
+		until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+		return r
+	}
+	connect()
+	if err := tt.Click("状态"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("帧率"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	connect()
+	tt.Advance(time.Second)
+	if !tt.HasExactText("测试Mac 8×6 · 延迟 -- · 网速 --") || tt.HasText("帧/秒") {
+		t.Fatalf("开关应保持，实际：%q", tt.Texts())
+	}
 }

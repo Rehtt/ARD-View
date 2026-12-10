@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/rehtt/ard/internal/session"
@@ -16,7 +17,23 @@ import (
 type Conn struct {
 	*session.Session
 	conn net.Conn
+	rd   *countReader
 }
+
+// countReader 累计从连接读到的字节数，只包装 Read。
+type countReader struct {
+	net.Conn
+	n atomic.Uint64
+}
+
+func (r *countReader) Read(p []byte) (int, error) {
+	n, err := r.Conn.Read(p)
+	r.n.Add(uint64(n))
+	return n, err
+}
+
+// BytesRead 返回从连接累计读到的字节数（含认证阶段），单调递增。
+func (c *Conn) BytesRead() (uint64, bool) { return c.rd.n.Load(), true }
 
 func (c *Conn) Close() error { return c.conn.Close() }
 
@@ -37,7 +54,8 @@ func Dial(ctx context.Context, host string, port int, user, password string) (*C
 		_ = conn.Close()
 		return nil, fmt.Errorf("设置超时：%w", err)
 	}
-	sess, err := session.Connect(conn, user, password)
+	rd := &countReader{Conn: conn}
+	sess, err := session.Connect(rd, user, password)
 	if err == nil {
 		err = conn.SetDeadline(time.Time{})
 	}
@@ -50,5 +68,5 @@ func Dial(ctx context.Context, host string, port int, user, password string) (*C
 		// ctx 已取消，连接已被关闭。
 		return nil, ctx.Err()
 	}
-	return &Conn{Session: sess, conn: conn}, nil
+	return &Conn{Session: sess, conn: conn, rd: rd}, nil
 }
