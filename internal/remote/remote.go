@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rehtt/ard/internal/session"
+	"github.com/rehtt/ard/internal/tcpinfo"
 )
 
 // Conn 是已建立的会话，Close 同时关闭底层连接。
@@ -18,6 +19,8 @@ type Conn struct {
 }
 
 func (c *Conn) Close() error { return c.conn.Close() }
+
+func (c *Conn) RTT() (time.Duration, bool) { return tcpinfo.RTT(c.conn) }
 
 // Dial 连接 host:port 并完成握手、认证和会话建立。ctx 取消时关闭连接，使阻塞的读写尽快返回。
 // 错误信息不包含密码。

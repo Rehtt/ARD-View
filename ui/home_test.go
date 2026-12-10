@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -30,6 +31,20 @@ type fakeRemote struct {
 	keys  []keyCall // 与 sent 分开记录；顺序检查见 order
 	order []string  // 键盘和指针调用的先后
 	noScr bool      // 为真时 ServerInit 不声明接受滚轮
+	rtt   time.Duration
+	rttOK bool
+}
+
+func (f *fakeRemote) RTT() (time.Duration, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rtt, f.rttOK
+}
+
+func (f *fakeRemote) setRTT(rtt time.Duration, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rtt, f.rttOK = rtt, ok
 }
 
 // sentEvent 记录一次 SendPointer 或 SendScroll 调用。
@@ -283,12 +298,68 @@ func TestFrameUpdatesBitmap(t *testing.T) {
 	until(t, tt, "新尺寸", func() bool { return tt.HasText("16×12") })
 }
 
+func TestSessionStats(t *testing.T) {
+	tt, remote := connectOK(t)
+	defer tt.Close()
+	checkHeader := func(want string) {
+		t.Helper()
+		if !tt.HasExactText(want) {
+			t.Fatalf("期望顶栏 %q，实际：%q", want, tt.Texts())
+		}
+	}
+	nextTick := func() {
+		t.Helper()
+		remaining, ok := tt.NextTimer()
+		if !ok || tt.Timers() != 1 {
+			t.Fatalf("期望一个统计定时器，实际：%d", tt.Timers())
+		}
+		tt.Advance(remaining)
+	}
+	checkHeader("测试Mac 8×6")
+	tt.Advance(900 * time.Millisecond)
+	if tt.HasText("帧/秒") {
+		t.Fatalf("首秒内不应有帧率，实际：%q", tt.Texts())
+	}
+	nextTick()
+	checkHeader("测试Mac 8×6 · 0 帧/秒 · 延迟 --")
+
+	remote.setRTT(3400*time.Microsecond, true)
+	for width := 16; width <= 18; width++ {
+		withFrame(t, tt, remote, width, 12)
+	}
+	nextTick()
+	checkHeader("测试Mac 18×12 · 3 帧/秒 · 延迟 3 ms")
+
+	remote.setRTT(500*time.Microsecond, true)
+	nextTick()
+	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 <1 ms")
+	remote.setRTT(3500*time.Microsecond, true)
+	// 在主线程取帧前连续发布两次，只有最后一次会交给 Bitmap.Update。
+	update := session.Update{Rects: []image.Rectangle{remote.fb.Rect}}
+	remote.updates <- update
+	sendUpdate(tt, remote, update)
+	nextTick()
+	checkHeader("测试Mac 18×12 · 1 帧/秒 · 延迟 4 ms")
+	remote.setRTT(0, false)
+	nextTick()
+	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 --")
+
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	if count := tt.Timers(); count != 0 {
+		t.Fatalf("断开后仍有 %d 个定时器", count)
+	}
+}
+
 // withFrame 连接后让假 Remote 送来一帧 w×h，等顶栏显示该尺寸，返回图像元素的框。
 func withFrame(t *testing.T, tt *ui.Tester, r *fakeRemote, w, h int) ui.Rect {
 	t.Helper()
 	r.fb = image.NewRGBA(image.Rect(0, 0, w, h))
-	r.updates <- session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect}}
-	until(t, tt, "帧尺寸", func() bool { return tt.HasText(fmt.Sprintf("%d×%d", w, h)) })
+	sendUpdate(tt, r, session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect}})
+	if !tt.HasText(fmt.Sprintf("%d×%d", w, h)) {
+		t.Fatalf("帧尺寸未更新为 %d×%d，实际：%q", w, h, tt.Texts())
+	}
 	box, ok := tt.Find("远程画面")
 	if !ok {
 		t.Fatal("找不到画面元素")
@@ -297,7 +368,7 @@ func withFrame(t *testing.T, tt *ui.Tester, r *fakeRemote, w, h int) ui.Rect {
 }
 
 // 下一次 ReadUpdate 接到空更新时，前一次更新的主线程回调已经入队。
-func sendCursorUpdate(tt *ui.Tester, remote *fakeRemote, update session.Update) {
+func sendUpdate(tt *ui.Tester, remote *fakeRemote, update session.Update) {
 	remote.updates <- update
 	remote.updates <- session.Update{}
 	tt.Frame()
@@ -325,7 +396,7 @@ func TestRemoteCursor(t *testing.T) {
 	checkCursor(t, tt, ui.Rect{})
 	store := session.CursorImage{CacheID: 1000, Store: true, HotX: 2, HotY: 3, Width: 4, Height: 6, Image: image.NewRGBA(image.Rect(0, 0, 4, 6))}
 	send := func(cursors ...session.CursorImage) {
-		sendCursorUpdate(tt, remote, session.Update{Cursors: cursors})
+		sendUpdate(tt, remote, session.Update{Cursors: cursors})
 	}
 	send(store)
 	// 400 DIP / 200 像素 = 2；热点 (2,3) 在指针左上方 (4,6) DIP。
@@ -345,9 +416,9 @@ func TestRemoteCursor(t *testing.T) {
 	checkCursor(t, tt, first)
 	send(session.CursorImage{CacheID: 7777}, session.CursorImage{CacheID: 1000, Store: true})
 	checkCursor(t, tt, first)
-	sendCursorUpdate(tt, remote, session.Update{Layout: &session.Layout{PointsWidth: 100, PixelWidth: 200}})
+	sendUpdate(tt, remote, session.Update{Layout: &session.Layout{PointsWidth: 100, PixelWidth: 200}})
 	checkCursor(t, tt, ui.Rect{X: center.X - 8, Y: center.Y - 12, W: 16, H: 24})
-	sendCursorUpdate(tt, remote, session.Update{Layout: &session.Layout{PixelWidth: 200}})
+	sendUpdate(tt, remote, session.Update{Layout: &session.Layout{PixelWidth: 200}})
 	checkCursor(t, tt, first)
 
 	tt.PressButton(center, 0, 1)
@@ -375,7 +446,7 @@ func TestCursorBeforeFrame(t *testing.T) {
 	}
 	center := box.Center()
 	tt.MoveTo(center)
-	sendCursorUpdate(tt, remote, session.Update{Cursors: []session.CursorImage{
+	sendUpdate(tt, remote, session.Update{Cursors: []session.CursorImage{
 		{CacheID: 1234, Store: true, Width: 4, Height: 6, Image: image.NewRGBA(image.Rect(0, 0, 4, 6))},
 	}})
 	checkCursor(t, tt, ui.Rect{})

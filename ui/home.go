@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -16,11 +17,12 @@ import (
 	"github.com/rehtt/ard/internal/session"
 )
 
-// Remote 是一个已建立的远程会话，ui 只通过它读更新和关闭。
+// Remote 是会话视图读取更新、发送输入和查询 RTT 的接口。
 type Remote interface {
 	ReadUpdate() (session.Update, error)
 	Framebuffer() *image.RGBA
 	ServerInit() session.ServerInit
+	RTT() (time.Duration, bool)
 	SendPointer(mask uint8, x, y int) error
 	SendScroll(dx, dy, x, y int) error
 	SendKey(keysym uint32, down bool) error
@@ -49,6 +51,10 @@ type activeSession struct {
 	name   string
 	closed bool
 
+	stats       *ui.Signal[string]
+	frameCount  int
+	cancelStats func()
+
 	queue   *input.Queue            // 鼠标事件发送队列，由独立 goroutine 发送
 	mask    uint8                   // 当前按下的鼠标键（Apple 掩码）
 	fbSize  *ui.Signal[image.Point] // 最近一次拿到的帧尺寸，零值表示还没有帧
@@ -70,12 +76,34 @@ type activeSession struct {
 func (a *activeSession) close() {
 	if !a.closed {
 		a.closed = true
+		a.cancelStats()
 		// 会话关闭时只清表、不补发抬起：队列随即关闭，连接也要断了，
 		// Mac 会在会话结束时自己释放按键。
 		clear(a.keys)
 		a.queue.Close()
 		_ = a.remote.Close()
 	}
+}
+
+func (a *activeSession) startStats(c *ui.Context) {
+	var tick func()
+	tick = func() {
+		if a.closed {
+			return
+		}
+		latency := "--"
+		if rtt, ok := a.remote.RTT(); ok {
+			if rtt < time.Millisecond {
+				latency = "<1 ms"
+			} else {
+				latency = fmt.Sprintf("%d ms", rtt.Round(time.Millisecond).Milliseconds())
+			}
+		}
+		a.stats.Set(fmt.Sprintf(" · %d 帧/秒 · 延迟 %s", a.frameCount, latency))
+		a.frameCount = 0
+		a.cancelStats = c.After(time.Second, tick)
+	}
+	a.cancelStats = c.After(time.Second, tick)
 }
 
 // App 返回使用 dial 建立连接的根视图。
@@ -103,6 +131,7 @@ func App(dial Dialer) func() {
 		start := func(r Remote) {
 			a := &activeSession{
 				remote:      r,
+				stats:       ui.NewSignal(""),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
 				preset:      ui.NewSignal(input.PresetMac),
@@ -122,6 +151,7 @@ func App(dial Dialer) func() {
 			init := r.ServerInit()
 			a.name = init.Name
 			a.info = ui.NewSignal(fmt.Sprintf("%s %d×%d", a.name, init.Width, init.Height))
+			a.startStats(c)
 			ex := frames.NewExchange()
 			take := func() {
 				if a.closed {
@@ -129,6 +159,7 @@ func App(dial Dialer) func() {
 				}
 				if f := ex.Take(); f != nil {
 					a.bitmap.Update(f)
+					a.frameCount++
 					a.fbSize.Set(f.Rect.Size())
 					a.info.Set(fmt.Sprintf("%s %d×%d", a.name, f.Rect.Dx(), f.Rect.Dy()))
 				}
@@ -213,7 +244,7 @@ func App(dial Dialer) func() {
 				ui.Row().Style(s.Gap(8), s.Padding(s.Pad(6, 8))).Children(func() {
 					ui.Text(func() string {
 						if a := current.Get(); a != nil {
-							return a.info.Get()
+							return a.info.Get() + a.stats.Get()
 						}
 						return ""
 					})
