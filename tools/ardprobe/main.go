@@ -5,11 +5,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"image/png"
 	"math"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rehtt/ard/internal/auth/rsa1"
@@ -29,9 +31,23 @@ func run() (err error) {
 	host := flag.String("host", "", "Mac 的主机名或 IP 地址（必填）")
 	port := flag.Int("port", 5900, "Mac 屏幕共享端口")
 	user := flag.String("user", "", "测试类型 33 登录的用户名；留空仅列出认证类型")
-	snapshot := flag.String("snapshot", "", "登录后把第一帧画面保存为该 PNG 文件（需要 -user）；总超时为 -timeout 的 6 倍")
-	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录模式总超时为此值的 3 倍，-snapshot 为 6 倍")
+	snapshot := flag.String("snapshot", "", "登录后把第一帧画面保存为该 PNG 文件（需要 -user）")
+	var click *image.Point
+	flag.Func("click", "在帧缓冲像素坐标 x,y 单击左键，再保存第二帧（需要 -snapshot）", func(value string) error {
+		x, y, ok := strings.Cut(value, ",")
+		px, errX := strconv.Atoi(x)
+		py, errY := strconv.Atoi(y)
+		if !ok || errX != nil || errY != nil {
+			return errors.New("-click 格式必须为 整数,整数")
+		}
+		click = &image.Point{X: px, Y: py}
+		return nil
+	})
+	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
+	if click != nil && *snapshot == "" {
+		return errors.New("-click 必须同时指定 -snapshot")
+	}
 	if *host == "" {
 		return errors.New("必须指定 -host")
 	}
@@ -49,7 +65,9 @@ func run() (err error) {
 	if *user != "" {
 		// PBKDF2 和 4096 位群运算需要时间；登录时连接、握手和认证共用一个截止时间。
 		factor := time.Duration(3)
-		if *snapshot != "" {
+		if click != nil {
+			factor = 9
+		} else if *snapshot != "" {
 			factor = 6
 		}
 		if *timeout > math.MaxInt64/factor {
@@ -82,7 +100,10 @@ func run() (err error) {
 		if err != nil {
 			return err
 		}
-		return takeSnapshot(sess, *snapshot)
+		if err := takeSnapshot(sess, *snapshot); err != nil || click == nil {
+			return err
+		}
+		return clickAndSnapshot(sess, conn, deadline, *snapshot, *click)
 	}
 	types, err := rfb.Handshake(conn)
 	if err != nil {
@@ -125,19 +146,11 @@ func takeSnapshot(sess *session.Session, filename string) error {
 	save := func() error {
 		fb := sess.Framebuffer()
 		b := fb.Bounds()
-		file, err := os.Create(filename)
-		if err != nil {
-			return err
-		}
-		if err := png.Encode(file, fb); err != nil {
-			_ = file.Close()
-			return fmt.Errorf("编码 PNG：%w", err)
-		}
-		if err := file.Close(); err != nil {
+		if err := savePNG(filename, fb); err != nil {
 			return err
 		}
 		percent := 100 * float64(covered) / float64(len(written))
-		_, err = fmt.Printf("已保存 %s：%d×%d，覆盖 %.1f%%，用时 %.1fs\n", filename, b.Dx(), b.Dy(), percent, time.Since(start).Seconds())
+		_, err := fmt.Printf("已保存 %s：%d×%d，覆盖 %.1f%%，用时 %.1fs\n", filename, b.Dx(), b.Dy(), percent, time.Since(start).Seconds())
 		return err
 	}
 	for {
@@ -179,6 +192,100 @@ func takeSnapshot(sess *session.Session, filename string) error {
 			return save()
 		}
 	}
+}
+
+func savePNG(filename string, fb *image.RGBA) error {
+	file, err := os.Create(filename)
+	if err != nil {
+		return err
+	}
+	if err := png.Encode(file, fb); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("编码 PNG：%w", err)
+	}
+	return file.Close()
+}
+
+func clickAndSnapshot(sess *session.Session, conn net.Conn, deadline time.Time, filename string, click image.Point) error {
+	fb := sess.Framebuffer()
+	before := image.NewRGBA(fb.Bounds())
+	copy(before.Pix, fb.Pix)
+	for step, mask := range [...]uint8{0, session.ButtonLeft, 0} {
+		if step > 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := sess.SendPointer(mask, click.X, click.Y); err != nil {
+			return err
+		}
+	}
+	if err := readClickUpdates(sess.ReadUpdate, conn, deadline); err != nil {
+		return err
+	}
+	after := sess.Framebuffer()
+	afterName := strings.TrimSuffix(filename, ".png") + "-after.png"
+	if err := savePNG(afterName, after); err != nil {
+		return err
+	}
+	if _, err := fmt.Printf("已保存 %s\n", afterName); err != nil {
+		return err
+	}
+	oldSize, newSize := before.Bounds().Size(), after.Bounds().Size()
+	if oldSize != newSize {
+		_, err := fmt.Printf("点击 %v 后：帧缓冲尺寸从 %d×%d 变为 %d×%d，不比较像素\n", click, oldSize.X, oldSize.Y, newSize.X, newSize.Y)
+		return err
+	}
+	count, area := changedPixels(before, after)
+	percent := 100 * float64(count) / float64(oldSize.X*oldSize.Y)
+	_, err := fmt.Printf("点击 %v 后：变化像素 %d 个（占 %.2f%%），变化区域 %v\n", click, count, percent, area)
+	return err
+}
+
+func readClickUpdates(readUpdate func() (session.Update, error), conn net.Conn, overall time.Time) error {
+	stop := time.Now().Add(8 * time.Second)
+	if overall.Before(stop) {
+		stop = overall
+	}
+	if err := conn.SetDeadline(stop); err != nil {
+		return err
+	}
+	sawPixels := false
+	for time.Now().Before(stop) {
+		update, err := readUpdate()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if !sawPixels && len(update.Rects) > 0 {
+			sawPixels = true
+			if settle := time.Now().Add(2 * time.Second); settle.Before(stop) {
+				stop = settle
+				if err := conn.SetDeadline(stop); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if stop.Equal(overall) {
+		return fmt.Errorf("等待点击后画面超过整体时限：%w", os.ErrDeadlineExceeded)
+	}
+	return nil
+}
+
+func changedPixels(before, after *image.RGBA) (int, image.Rectangle) {
+	var count int
+	var area image.Rectangle
+	bounds := before.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+				count++
+				area = area.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return count, area
 }
 
 func readPassword() (string, error) {

@@ -81,6 +81,7 @@ type Update struct {
 // 发送方法由互斥锁保护，可以从其他 goroutine 调用。
 type Session struct {
 	info ServerInit
+	fbMu sync.RWMutex // 只保护帧缓冲指针的读取和替换，不锁像素解码或网络收发。
 	fb   *image.RGBA
 	br   *bufio.Reader // 记录层之上的读取端
 
@@ -118,8 +119,12 @@ func containsByte(list []byte, b byte) bool {
 
 func (s *Session) ServerInit() ServerInit { return s.info }
 
-// Framebuffer 返回当前帧缓冲。大小变化后会换成新的对象。
-func (s *Session) Framebuffer() *image.RGBA { return s.fb }
+// Framebuffer 返回当前帧缓冲。其他 goroutine 可以查询尺寸，但不能与 ReadUpdate 同时访问像素。
+func (s *Session) Framebuffer() *image.RGBA {
+	s.fbMu.RLock()
+	defer s.fbMu.RUnlock()
+	return s.fb
+}
 
 func checkDimensions(what string, w, h int) error {
 	if w < 1 || w > maxDimension || h < 1 || h > maxDimension {
@@ -464,6 +469,8 @@ func (s *Session) skipLengthPrefixed(what string) error {
 }
 
 func (s *Session) resize(w, h int, u *Update) {
+	s.fbMu.Lock()
+	defer s.fbMu.Unlock()
 	if s.fb.Bounds().Dx() == w && s.fb.Bounds().Dy() == h {
 		return
 	}
@@ -509,7 +516,7 @@ func (s *Session) readLayout(u *Update) error {
 
 // arm 在收到显示布局后开启服务端推送，并请求一次完整画面。
 func (s *Session) arm() error {
-	b := s.fb.Bounds()
+	b := s.Framebuffer().Bounds()
 	w, h := uint16(b.Dx()), uint16(b.Dy())
 	auto := make([]byte, 16)
 	auto[0] = 0x09
@@ -534,7 +541,8 @@ func (s *Session) readPixels(rect rectHeader, u *Update) error {
 	if rect.w == 0 || rect.h == 0 {
 		return nil
 	}
-	bounds := s.fb.Bounds()
+	fb := s.Framebuffer()
+	bounds := fb.Bounds()
 	if rect.x+rect.w > bounds.Dx() || rect.y+rect.h > bounds.Dy() {
 		return fmt.Errorf("矩形 (%d,%d,%d,%d) 超出帧缓冲 %d×%d",
 			rect.x, rect.y, rect.w, rect.h, bounds.Dx(), bounds.Dy())
@@ -551,7 +559,7 @@ func (s *Session) readPixels(rect rectHeader, u *Update) error {
 		if _, err := io.ReadFull(src, row); err != nil {
 			return fmt.Errorf("读取像素（编码 %d）：%w", rect.encoding, noEOF(err))
 		}
-		dst := s.fb.Pix[s.fb.PixOffset(rect.x, rect.y+y):]
+		dst := fb.Pix[fb.PixOffset(rect.x, rect.y+y):]
 		for i := 0; i < rect.w*4; i += 4 {
 			dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i+2], row[i+1], row[i], 255
 		}
