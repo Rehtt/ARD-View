@@ -1,0 +1,6 @@
+{
+  "name": "ARD Viewer",
+  "identifier": "com.rehtt.ard",
+  "version": "0.1.0",
+  "main": "./cmd/ard"
+}
