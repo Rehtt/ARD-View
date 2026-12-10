@@ -1,0 +1,169 @@
+# ARD Windows 客户端：项目计划
+
+## 1. 目标
+
+在 Windows 上用 Go 实现一个桌面客户端，连接已开启"屏幕共享"的 Mac，用 **Mac 账户**登录，看到远程桌面并用键盘鼠标操作。GUI 使用 [mygo](https://github.com/egoist/mygo) 原生 UI（`ui` 包，GPU 绘制，不用 WebView）。
+
+### 首版范围
+
+- Apple 屏幕共享**标准模式**：只走 TCP 5900，RFB `003.889`，Apple 认证，AES-128-CBC 记录层。
+- 远程画面显示、键盘、鼠标、滚轮。
+- 文本剪贴板双向同步。
+- 连接管理：主机列表、用户名记忆，密码存入系统凭据库（可选）。
+
+### 不在首版范围
+
+- 音频：整个项目都不做，包括第 4 阶段（已确认）。
+- 高性能模式（UDP/SRTP、HEVC 4:4:4 视频），放到第 4 阶段单独评估。
+- Apple Remote Desktop App 的管理功能（3283 端口：推送文件、远程执行命令、生成报告）。
+- 文件传输、多会话并行、macOS/Linux 客户端。
+- Type 35（Kerberos）认证。
+
+### 协议资料说明
+
+协议细节来自社区逆向文档（iShareScreen 的 `docs/apple_vnc_rfc.md`），不是 Apple 官方规范。文档中有若干字段标为 revision gap，type 30 的细节在不同来源之间互相矛盾。下文所有协议行为都要以目标 Mac 的实测结果为准。
+
+## 2. 技术选型
+
+| 项 | 选择 | 说明 |
+|---|---|---|
+| 语言 | Go ≥ 1.27.3 | mygo 的 `go.mod` 要求 1.27.3，本机当前是 1.27.1，需要升级 |
+| GUI | `github.com/egoist/mygo`，固定在 `v1.0.0-beta.10` | MIT 许可。原生 UI 不需要 cgo。仍处于 beta，升级前先看 release notes |
+| 画面显示 | `ui.NewBitmap` + `Bitmap.Update(*image.RGBA)`，通过 `Window.Update` 在主线程提交 | `Update` 直接使用传入的 RGBA 缓冲，不做拷贝，所以必须用双缓冲。`UpdateYUV` 只接受 4:2:0（NV12/I420），不能直接显示 4:4:4 解码帧 |
+| 输入 | `Element.OnPointer` / `OnScroll` / `OnKey` / `OnKeyUp`，配合 `Focusable()` | `KeyEvent.Physical` 给出物理键位，用来做键位映射 |
+| 剪贴板 | mygo 的 Clipboard 模块（`OnChanged`） | |
+| 密码学 | 标准库 `crypto/rsa`、`crypto/aes`、`crypto/sha1`、`crypto/sha256`、`crypto/sha512`、`crypto/md5`、`crypto/pbkdf2`、`math/big` | SRP-6a 自己实现，不引入第三方 SRP 库 |
+| 构建 | `mygo build -platform windows/amd64` | 在 WSL 中开发和交叉编译，到 Windows 上运行验收 |
+| 第 4 阶段原生解码 | mygo `ffi` 包绑定 C 库（FFmpeg 等） | 不需要 cgo，接口仍是 experimental |
+
+### 许可约束
+
+iShareScreen 和 Pippin 是 AGPL-3.0。本项目**只参考协议文档，不复制它们的代码**。可以把它们当作抓包对照和互操作测试的工具。
+
+## 3. 架构
+
+```
+cmd/ard/                 mygo 应用入口
+internal/
+  rfb/                   RFB 基础：版本握手、消息读写、像素格式
+  auth/                  Apple 认证
+    srp/                 SRP-6a（4096 位群，g=5，SHA-512，PBKDF2-HMAC-SHA512）
+    rsa1/                Type 33：RSA1 信封与 DER 公钥请求
+    dh/                  Type 30（遗留方案，最后实现，默认不选）
+  record/                AES-128-CBC 记录层：0x44f 重新分配密钥、SHA-1 校验、序号
+  session/               会话状态机 S0–S9、prelude、SetDisplayConfiguration、SetEncodings、AutoFrameBufferUpdate
+  encoding/              服务端编码：Raw、zlib(0x06)、CursorImage(0x450)、AppleDisplayLayout(0x451) 等；后续加 0x3ea/0x3f3
+  framebuffer/           帧缓冲与双缓冲，记录脏区域
+  input/                 Windows 键位到 X keysym 的映射，修饰键状态，坐标换算（scaled/backing）
+  clipboard/             剪贴板同步（AutoPasteboard 0x15）
+  config/                连接配置与凭据存储
+ui/                      mygo 视图：连接页、会话窗口、状态栏
+tools/ardprobe/          命令行探测工具：列出认证类型，完成登录，把首帧保存为 PNG
+```
+
+### 线程模型
+
+- 每个会话一个读 goroutine：负责解密记录、解码矩形、写入后台缓冲。每帧结束后交换缓冲，再调用 `win.Update(func(){ bitmap.Update(front) })`。
+- 一个写 goroutine：输入事件经 channel 送来，由它统一加密发送，以保证 CBC 状态和发送序号串行。
+- UI 线程只负责显示和采集输入，不做阻塞 IO。
+
+### 坐标与缩放
+
+`AppleDisplayLayout (0x451)` 同时给出两组尺寸：**scaled**（逻辑尺寸，用于窗口大小和输入坐标换算）和 **backing**（像素尺寸，用于帧缓冲）。指针坐标的换算方式是：窗口坐标 → 按 Fit 规则去掉黑边 → 映射到 scaled 坐标。
+
+## 4. 阶段计划
+
+每个阶段都有可以在真机上验证的验收标准。只有验收通过，才进入下一阶段。
+
+### 第 0 阶段：环境与基线
+
+- 准备一台有授权的目标 Mac，记录机型（Apple Silicon 还是 Intel）、macOS 版本、共享设置。
+- 在 Mac 上**关闭**"VNC 显示程序可以使用密码控制屏幕"，只保留账户登录。
+- 在 Windows 上用一个已知可用的客户端连上，建立基线。用 Wireshark 抓取 5900 端口流量备用。
+- 升级 Go 到 1.27.3 及以上，创建 `go.mod`，接入 mygo `v1.0.0-beta.10`，确认 hello 示例能在 Windows 上运行。
+
+**验收**：拿到服务端提供的认证类型列表（预期为 `30, 33, 36, 35`）和基线截图；mygo 空窗口能在 Windows 上启动。
+
+### 第 1 阶段：协议核心（命令行，无 GUI）
+
+1. `rfb`：完成版本握手和认证类型解析。
+2. `auth/srp`、`auth/rsa1`：实现 type 33。如果 Mac 也提供 36，再实现 36，两者共享 SRP 代码。
+3. `record`：处理 0x44f 重新分配密钥，实现 AES-128-CBC 记录层，包括 SHA-1 校验和发送/接收序号。
+4. `session`：ClientInit `0xC1` → ServerInit → ViewerInfo → SetEncryption(1) → SetEncryption(2) → 加密 preface（SetDisplayConfiguration、SetEncodings）→ AutoFrameBufferUpdate。这一阶段只声明能解码的编码，先只声明 Raw 和 zlib。
+5. `tools/ardprobe`：完成登录，把首帧保存为 PNG，然后发送一次点击，再保存第二帧。
+
+**单元测试**：
+
+- SRP-6a 先用 RFC 5054 附录 B 的向量验证（注意 RFC 用的是 SHA-1 和 1024 位群，可用来验证公式实现），再用参数化测试覆盖 SHA-512 和 4096 位群的路径。
+- 记录层用逆向文档附录 C 的 rekey 测试向量。
+- 消息编解码用往返测试（编码后再解码，结果应与原值一致）。
+
+**验收**：在目标 Mac 上用账户密码登录成功；首帧 PNG 内容正确；点击后第二帧能看到对应变化；密码错误时干净地断开，不会崩溃。
+
+### 第 2 阶段：mygo GUI
+
+- 连接页：主机、端口、用户名、密码，以及连接按钮和错误提示。
+- 会话窗口：`ui.Image(bitmap)` 以 `Contain` 方式铺满窗口，挂 `Focusable().OnKey/OnKeyUp/OnPointer/OnScroll`。
+- 远程光标：按 0x450 的缓存规则维护光标（STORE 和 SELECT），在本地指针位置绘制。
+- 键位映射：Windows 的 Ctrl、Alt、Win 映射到 Mac 的 Cmd、Option、Control，提供可切换的预设。窗口失焦时发送所有修饰键的抬起事件，防止修饰键卡住。
+- 状态栏：分辨率、帧率、延迟、断开按钮。
+
+**验收**（在 Windows 上连接 Retina Mac）：
+
+- 点击位置准确，误差不超过 1 个逻辑像素。
+- 拖拽窗口、框选文本正常。
+- 滚轮方向和速度正常。
+- 用 Alt+Tab 切走再切回后，修饰键没有卡住。
+- 能输入中英文和常见快捷键（Cmd+C/V/Tab/Space）。
+
+### 第 3 阶段：体验完善
+
+- 剪贴板文本双向同步（0x15）。
+- 动态分辨率：窗口缩放后发送新的 SetDisplayConfiguration，并处理 0x451。
+- 断线重连，连接配置持久化，可选把密码存入 Windows 凭据管理器。
+- Apple 静态图编码：0x3ea 和/或 0x3f3，用来降低带宽。实现后才在 SetEncodings 中声明。
+- 系统级快捷键（Win 键、Alt+Tab）：mygo 拦截不到这些键。若有需要，评估用 `WH_KEYBOARD_LL` 低级键盘钩子（`golang.org/x/sys/windows`）实现，做成可选开关。
+- 多显示器选择（SetDisplayMessage 0x0d）。
+- 发布：`mygo build` 生成安装包，加上签名。
+
+**验收**：在局域网内连续使用 1 小时，不断线、不泄漏内存；剪贴板同步正常；窗口缩放后画面清晰。
+
+### 第 4 阶段：高性能模式评估（可选）
+
+先评估、后决定，不预设一定要做。
+
+1. 在目标 Windows 硬件上运行 iShareScreen，测量 HEVC 4:4:4 的硬解是否可用，以及延迟和帧率。
+2. 如果可行：Go 实现 0x1c MediaStreamOptions、SRTP（AES-256-CM + HMAC-SHA1-80，确认 `pion/srtp` 是否支持，不支持就自己实现）、Apple 版 RFC 7798 解包，以及四条条带合并到同一个解码器。解码器通过 mygo `ffi` 绑定 FFmpeg（D3D11VA）。解出的 4:4:4 帧先转成 RGBA，再走 `Bitmap.Update`。
+3. 不做音频，也不引入 libfdk-aac。注意：按逆向文档 §10.3，0x1c 里的 audio 段是必填的，留空会导致协商失败、收不到媒体流。正确做法是在 `audio_offer` 的 field 4（请求码率）填一个低于最低档位的值（文档实测约 5 kbps 以下），服务端就不再发送音频。UDP 5900 上收到的 PT 101 音频包直接丢弃。这一做法需要在真机上验证。
+
+**前提**：被控端是 Apple Silicon 且系统为 macOS 14 及以上；UDP 5900/5901 可达。高性能模式不能走 SSH 隧道。
+
+**验收**：在局域网内达到 1080p30 以上并可交互；协商失败时自动回退到标准模式。
+
+## 5. 风险
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 协议是逆向得到的，macOS 更新后可能改变 | 连接失败 | 记录每个已验证的 macOS 版本；不认识的消息一律跳过；保留抓包回放测试 |
+| Type 30 的细节在各来源之间矛盾 | 该认证分支可能无法实现 | 优先实现 33/36；30 只作兼容兜底，默认不选，防止降级攻击 |
+| mygo 仍是 beta | API 可能变化 | 固定版本；UI 层和协议层解耦，协议层不依赖 mygo |
+| `Bitmap.Update` 整帧上传，4K 下带宽大 | 帧率低 | 先实测；必要时降低分辨率，或研究按区域更新 |
+| mygo 无法拦截系统快捷键 | Cmd+Tab 这类操作无法传到 Mac | 第 3 阶段用可选的低级键盘钩子 |
+| 5900 端口暴露到公网 | 安全风险（如 CVE-2026-65400） | 文档中要求经 VPN 或 Tailscale 访问；不在公网直连 |
+| 误用 AGPL 代码 | 许可污染 | 只参考协议文档，代码审查时检查 |
+
+## 6. 待确认问题
+
+- 目标 Mac 的机型和 macOS 版本？是否需要支持 Intel Mac？
+- 使用场景是局域网，还是经 Tailscale 或 VPN？
+- 是否需要高性能模式？这决定第 4 阶段做不做。（音频已确认不需要。）
+- 是否需要多显示器、文件传输？
+
+## 7. 参考资料
+
+- [iShareScreen：Apple VNC High-Performance Extension（逆向协议文档）](https://github.com/renegadelink/isharescreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/docs/apple_vnc_rfc.md)
+- [iShareScreen README](https://github.com/renegadelink/isharescreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/README.md)
+- [Pippin（Rust Linux 客户端）](https://github.com/jonesy827/pippin)
+- [mygo](https://github.com/egoist/mygo)、[mygo UI 文档](https://mygo.egoist.dev/docs/ui)
+- [RFC 6143（RFB）](https://www.rfc-editor.org/rfc/rfc6143)、[RFC 5054（SRP）](https://www.rfc-editor.org/rfc/rfc5054)、[RFC 3711（SRTP）](https://www.rfc-editor.org/rfc/rfc3711)、[RFC 7798（HEVC RTP）](https://www.rfc-editor.org/rfc/rfc7798)
+- [Apple：在远程桌面中加密网络数据](https://support.apple.com/zh-cn/guide/remote-desktop/apdfe8e386b/3.9.6)
