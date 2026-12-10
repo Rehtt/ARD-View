@@ -17,6 +17,10 @@ func (a *activeSession) updateCursor(cursors []session.CursorImage, layout *sess
 		return
 	}
 	if layout != nil {
+		a.effScale = 1
+		if layout.Scale > 0 {
+			a.effScale = layout.Scale
+		}
 		ratio := float32(1)
 		if layout.PixelWidth != 0 && layout.PointsWidth != 0 {
 			ratio = float32(layout.PixelWidth) / float32(layout.PointsWidth)

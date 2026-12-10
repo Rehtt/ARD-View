@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -37,8 +38,9 @@ type fakeRemote struct {
 	bytes   uint64
 	bytesOK bool
 
-	fetches int      // FetchPasteboard 调用次数
-	clips   []string // SendPasteboardText 收到的文本
+	fetches int       // FetchPasteboard 调用次数
+	clips   []string  // SendPasteboardText 收到的文本
+	scales  []float64 // SetServerScaling 收到的系数
 }
 
 func (f *fakeRemote) FetchPasteboard() error {
@@ -53,6 +55,19 @@ func (f *fakeRemote) SendPasteboardText(text string) error {
 	defer f.mu.Unlock()
 	f.clips = append(f.clips, text)
 	return nil
+}
+
+func (f *fakeRemote) SetServerScaling(factor float64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scales = append(f.scales, factor)
+	return nil
+}
+
+func (f *fakeRemote) scaleCalls() []float64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.scales)
 }
 
 func (f *fakeRemote) fetchCount() int {
@@ -1287,5 +1302,159 @@ func TestAdaptiveQualityKeptAfterDisconnect(t *testing.T) {
 	}
 	if got := <-dialed; !got.adaptive {
 		t.Fatalf("断开后选择应保持，实际 %+v", got)
+	}
+}
+
+// waitScales 等发送 goroutine 把调用累计到 n 条，返回全部记录。
+func waitScales(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []float64 {
+	t.Helper()
+	until(t, tt, fmt.Sprintf("收到 %d 条缩放请求", n), func() bool { return len(r.scaleCalls()) >= n })
+	return r.scaleCalls()
+}
+
+func chooseScale(t *testing.T, tt *ui.Tester, label string, want map[string]bool) {
+	t.Helper()
+	if err := tt.Click("缩放"); err != nil {
+		t.Fatal(err)
+	}
+	got := menuChecked(t, tt)
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("菜单勾选 %q = %v，期望 %v（全部：%v）", k, got[k], v, got)
+		}
+	}
+	if err := tt.ChooseMenuItem(label); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("远程画面") {
+		t.Fatal("选择后画面应有焦点")
+	}
+}
+
+func TestScaleFixedChoices(t *testing.T) {
+	tt, r := connectOK(t)
+	defer tt.Close()
+	withFrame(t, tt, r, 1000, 800)
+	chooseScale(t, tt, "50%", map[string]bool{"100%": true, "75%": false, "50%": false, "适应窗口": false})
+	// 默认 100% 时不发请求：第一条就是 0.5，说明之前没有任何调用。
+	if got := waitScales(t, tt, r, 1); !slices.Equal(got, []float64{0.5}) {
+		t.Fatalf("缩放请求 = %v，期望 [0.5]", got)
+	}
+	chooseScale(t, tt, "75%", map[string]bool{"100%": false, "75%": false, "50%": true, "适应窗口": false})
+	waitScales(t, tt, r, 2)
+	chooseScale(t, tt, "100%", map[string]bool{"75%": true, "50%": false})
+	if got := waitScales(t, tt, r, 3); !slices.Equal(got, []float64{0.5, 0.75, 1}) {
+		t.Fatalf("缩放请求 = %v，期望 [0.5 0.75 1]", got)
+	}
+}
+
+func TestScaleFitWindow(t *testing.T) {
+	old := windowDPIScale
+	dpi := 1.0
+	windowDPIScale = func() float64 { return dpi }
+	defer func() { windowDPIScale = old }()
+	tt, r := connectOK(t)
+	defer tt.Close()
+	withFrame(t, tt, r, 3000, 2400)
+	// 期望值按元素实际尺寸现算：窗口的布局细节不应让测试变脆。
+	want := func(rawW, rawH float64, dpi float64) float64 {
+		box, ok := tt.Find("远程画面")
+		if !ok {
+			t.Fatal("找不到画面元素")
+		}
+		f := min(1, float64(box.W)*dpi/rawW, float64(box.H)*dpi/rawH)
+		return math.Round(max(0.1, f)*100) / 100
+	}
+	w1 := want(3000, 2400, 1)
+	if w1 >= 1 || w1 <= 0.1 {
+		t.Fatalf("测试前提不成立：系数 %v 应在 (0.1,1) 内", w1)
+	}
+	chooseScale(t, tt, "适应窗口", nil)
+	if got := waitScales(t, tt, r, 1); got[0] != w1 {
+		t.Fatalf("缩放请求 = %v，期望 [%v]", got, w1)
+	}
+
+	// 连续两次 Resize，500 ms 内不发，只发最后一次。
+	tt.Resize(900, 400)
+	tt.Advance(300 * time.Millisecond)
+	tt.Resize(900, 360)
+	tt.Advance(300 * time.Millisecond)
+	tt.Advance(100 * time.Millisecond)
+	if n := len(r.scaleCalls()); n != 1 {
+		t.Fatalf("防抖期内不应发送，实际 %d 条", n)
+	}
+	w2 := want(3000, 2400, 1)
+	tt.Advance(200 * time.Millisecond)
+	got := waitScales(t, tt, r, 2)
+	if len(got) != 2 || got[1] != w2 || w2 == w1 {
+		t.Fatalf("缩放请求 = %v，期望第二条为 %v（首条 %v）", got, w2, w1)
+	}
+
+	// Mac 回应：帧变为缩放后的尺寸，原始尺寸仍按 缩放后 / 系数 计算。
+	sw, sh := int(math.Round(3000*w2)), int(math.Round(2400*w2))
+	r.fb = image.NewRGBA(image.Rect(0, 0, sw, sh))
+	sendUpdate(tt, r, session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect},
+		Layout: &session.Layout{Scale: w2, PixelWidth: sw, PixelHeight: sh, PointsWidth: 3000, PointsHeight: 2400}})
+	tt.Resize(900, 280)
+	tt.Advance(500 * time.Millisecond)
+	w3 := want(float64(sw)/w2, float64(sh)/w2, 1)
+	if want := (math.Round(float64(sw)/w2) / 3000); math.Abs(want-1) > 0.01 {
+		t.Fatalf("原始宽还原有误：%v", want)
+	}
+	got = waitScales(t, tt, r, 3)
+	if got[2] != w3 {
+		t.Fatalf("缩放请求 = %v，期望第三条为 %v", got, w3)
+	}
+
+	// DPI 比例 2：系数按 2 倍计算，封顶 1。
+	dpi = 2
+	tt.Resize(900, 300)
+	tt.Advance(500 * time.Millisecond)
+	w4 := want(float64(sw)/w2, float64(sh)/w2, 2)
+	got = waitScales(t, tt, r, 4)
+	if got[3] != w4 {
+		t.Fatalf("缩放请求 = %v，期望第四条为 %v", got, w4)
+	}
+	// Resize 之后、500 ms 到期之前断开：防抖定时器随会话取消，也不再发请求。
+	tt.Resize(900, 260)
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	if count := tt.Timers(); count != 0 {
+		t.Fatalf("断开后仍有 %d 个定时器", count)
+	}
+	tt.Advance(time.Second)
+	if n := len(r.scaleCalls()); n != 4 {
+		t.Fatalf("断开后不应再发缩放请求，实际共 %d 条：%v", n, r.scaleCalls())
+	}
+}
+
+func TestScaleSelectionSurvivesReconnect(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	defer tt.Close()
+	fill(t, tt)
+	connect := func() *fakeRemote {
+		t.Helper()
+		r := newFakeRemote()
+		reply <- func() (Remote, error) { return r, nil }
+		if err := tt.Click("连接"); err != nil {
+			t.Fatal(err)
+		}
+		<-dialed
+		until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+		return r
+	}
+	r := connect()
+	withFrame(t, tt, r, 1000, 800)
+	chooseScale(t, tt, "50%", nil)
+	waitScales(t, tt, r, 1)
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	r2 := connect()
+	withFrame(t, tt, r2, 1000, 800)
+	if got := waitScales(t, tt, r2, 1); !slices.Equal(got, []float64{0.5}) {
+		t.Fatalf("重连后缩放请求 = %v，期望 [0.5]", got)
 	}
 }

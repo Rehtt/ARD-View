@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ type Remote interface {
 	SendPointer(mask uint8, x, y int) error
 	SendScroll(dx, dy, x, y int) error
 	SendKey(keysym uint32, down bool) error
+	// SetServerScaling 请求 Mac 按系数（0 到 1）缩小画面。
+	SetServerScaling(factor float64) error
 	FetchPasteboard() error
 	SendPasteboardText(text string) error
 	Close() error
@@ -76,29 +79,36 @@ type activeSession struct {
 	preset *ui.Signal[input.Preset] // 修饰键预设
 	// keys 是已按下的键：HID usage → 按下时发出的 keysym。抬起时用记下的 keysym，
 	// 因为预设可能在按住期间被切换。
-	keys map[uint16]uint32
-	img  ui.Element // 画面元素，切换预设后把焦点还给它
+	keys    map[uint16]uint32
+	img     ui.Element         // 画面元素，切换预设后把焦点还给它
+	boxSize ui.Reader[ui.Size] // 画面元素的 DIP 尺寸
 
-	lastClip string      // 上次同步的剪贴板文本（已归一化换行），只在主线程读写
-	clip     *clipSender // 剪贴板发送 goroutine 的待发槽
+	lastClip string                // 上次同步的剪贴板文本（已归一化换行），只在主线程读写
+	clip     *latestSender[string] // 剪贴板发送 goroutine 的待发槽
+
+	scaler    *latestSender[float64] // 缩放请求发送 goroutine 的待发槽
+	scaleSel  ui.Reader[int]         // 缩放选择，属于 App
+	effScale  float64                // Mac 报告的生效缩放系数，没收到过布局时为 1
+	lastReq   float64                // 上一次请求的系数，初始 1 表示不发请求
+	cancelFit func()                 // 适应窗口的防抖定时器
 }
 
-// clipSender 把剪贴板文本交给独立 goroutine 发送，避免主线程压缩和写网络。
-// 待发槽只保留最新的一条，新文本覆盖还没发出的旧文本。
-type clipSender struct {
+// latestSender 把值交给独立 goroutine 发送，避免主线程压缩和写网络。
+// 待发槽只保留最新的一个值，新值覆盖还没发出的旧值。
+type latestSender[T any] struct {
 	mu      sync.Mutex
-	pending *string
+	pending *T
 	wake    chan struct{} // 容量 1
 	done    chan struct{}
 }
 
-func newClipSender() *clipSender {
-	return &clipSender{wake: make(chan struct{}, 1), done: make(chan struct{})}
+func newLatestSender[T any]() *latestSender[T] {
+	return &latestSender[T]{wake: make(chan struct{}, 1), done: make(chan struct{})}
 }
 
-func (c *clipSender) put(text string) {
+func (c *latestSender[T]) put(v T) {
 	c.mu.Lock()
-	c.pending = &text
+	c.pending = &v
 	c.mu.Unlock()
 	select {
 	case c.wake <- struct{}{}:
@@ -106,8 +116,8 @@ func (c *clipSender) put(text string) {
 	}
 }
 
-// run 依次发送待发文本，出错忽略（连接坏了读 goroutine 会走断开路径）；done 关闭后退出。
-func (c *clipSender) run(send func(string) error) {
+// run 依次发送待发的值，出错忽略（连接坏了读 goroutine 会走断开路径）；done 关闭后退出。
+func (c *latestSender[T]) run(send func(T) error) {
 	for {
 		select {
 		case <-c.done:
@@ -195,11 +205,16 @@ func (a *activeSession) close() {
 	if !a.closed {
 		a.closed = true
 		a.cancelStats()
+		if a.cancelFit != nil {
+			a.cancelFit()
+			a.cancelFit = nil
+		}
 		// 会话关闭时只清表、不补发抬起：队列随即关闭，连接也要断了，
 		// Mac 会在会话结束时自己释放按键。
 		clear(a.keys)
 		a.queue.Close()
 		close(a.clip.done)
+		close(a.scaler.done)
 		_ = a.remote.Close()
 	}
 }
@@ -295,6 +310,87 @@ func (a *activeSession) systemKeysMenuButton(on *ui.Signal[bool], set func(bool)
 	})
 }
 
+// 缩放选项：前三项是固定系数，最后一项按窗口大小计算。
+var scaleChoices = []struct {
+	label  string
+	factor float64
+}{{"100%", 1}, {"75%", 0.75}, {"50%", 0.5}, {"适应窗口", 0}}
+
+const scaleFit = 3
+
+// scaleMenuButton 是顶栏的缩放选择菜单，当前选中的项打勾。
+func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
+	ui.MenuButton("缩放", func(m *ui.Menu) {
+		for i, ch := range scaleChoices {
+			m.Item(ch.label).Checked(sel.Peek() == i).OnClick(func() {
+				sel.Set(i)
+				a.applyScale()
+				a.img.Focus()
+			})
+		}
+	})
+}
+
+// requestScale 请求系数 f，与上一次请求相同则不发。只在主线程调用。
+func (a *activeSession) requestScale(f float64) {
+	if a.closed || f == a.lastReq {
+		return
+	}
+	a.lastReq = f
+	a.scaler.put(f)
+}
+
+// applyScale 按当前选择请求缩放；适应窗口立即计算。
+func (a *activeSession) applyScale() {
+	if a.closed {
+		return
+	}
+	if sel := a.scaleSel.Peek(); sel == scaleFit {
+		a.fitNow()
+	} else {
+		a.requestScale(scaleChoices[sel].factor)
+	}
+}
+
+// fitNow 按画面元素尺寸算出适应窗口的系数并请求。
+// 系数 = min(1, 元素宽×DPI/原始宽, 元素高×DPI/原始高)，原始尺寸 = 当前帧尺寸 / 生效系数。
+func (a *activeSession) fitNow() {
+	box, fb := a.boxSize.Peek(), a.fbSize.Peek()
+	if a.closed || fb.X == 0 || fb.Y == 0 || box.Width <= 0 || box.Height <= 0 {
+		return
+	}
+	eff := a.effScale
+	if eff <= 0 {
+		eff = 1
+	}
+	dpi := 1.0
+	if windowDPIScale != nil {
+		if d := windowDPIScale(); d > 0 {
+			dpi = d
+		}
+	}
+	w, h := math.Round(float64(fb.X)/eff), math.Round(float64(fb.Y)/eff)
+	f := min(1, float64(box.Width)*dpi/w, float64(box.Height)*dpi/h)
+	f = math.Round(min(1, max(0.1, f))*100) / 100
+	a.requestScale(f)
+}
+
+// bindScale 监听画面元素尺寸，选择适应窗口时防抖 500 ms 后重新计算。
+func (a *activeSession) bindScale() {
+	c := ui.Current()
+	a.boxSize = a.img.Size()
+	ui.Effect(func() {
+		size := a.boxSize.Get()
+		if a.closed || size.Width <= 0 || a.scaleSel.Peek() != scaleFit {
+			return
+		}
+		if a.cancelFit != nil {
+			a.cancelFit()
+		}
+		a.cancelFit = c.After(500*time.Millisecond, a.fitNow)
+	})
+}
+
 // App 返回使用 dial 建立连接的根视图。
 func App(dial Dialer) func() {
 	return func() {
@@ -307,6 +403,7 @@ func App(dial Dialer) func() {
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
 		show := showStats{ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)}
+		scaleSel := ui.NewSignal(0)       // 缩放选择（scaleChoices 下标），属于 App，断开重连后保持
 		quality := ui.NewSignal(0)        // 画质：0 无损，1 Adaptive，属于 App，断开重连后保持
 		systemKeys := ui.NewSignal(false) // 转发系统键开关，属于 App，断开重连后保持
 		var filter winhook.Filter
@@ -367,7 +464,11 @@ func App(dial Dialer) func() {
 				stats:       ui.NewSignal(statsText{}),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
-				clip:        newClipSender(),
+				clip:        newLatestSender[string](),
+				scaler:      newLatestSender[float64](),
+				scaleSel:    scaleSel,
+				effScale:    1,
+				lastReq:     1,
 				preset:      ui.NewSignal(input.PresetMac),
 				keys:        map[uint16]uint32{},
 				fbSize:      ui.NewSignal(image.Point{}),
@@ -383,6 +484,7 @@ func App(dial Dialer) func() {
 				}
 			}()
 			go a.clip.run(r.SendPasteboardText)
+			go a.scaler.run(r.SetServerScaling)
 			init := r.ServerInit()
 			a.name = init.Name
 			a.info = ui.NewSignal(fmt.Sprintf("%s %d×%d", a.name, init.Width, init.Height))
@@ -393,10 +495,14 @@ func App(dial Dialer) func() {
 					return
 				}
 				if f := ex.Take(); f != nil {
+					first := a.fbSize.Peek().X == 0
 					a.bitmap.Update(f)
 					a.frameCount++
 					a.fbSize.Set(f.Rect.Size())
 					a.info.Set(fmt.Sprintf("%s %d×%d", a.name, f.Rect.Dx(), f.Rect.Dy()))
+					if first {
+						a.applyScale()
+					}
 				}
 			}
 			go func() {
@@ -500,6 +606,7 @@ func App(dial Dialer) func() {
 					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
 					ui.Spacer()
 					if a := current.Peek(); a != nil {
+						a.scaleMenuButton(scaleSel)
 						a.statsMenuButton(show)
 						a.systemKeysMenuButton(systemKeys, setSystemKeys)
 						a.presetButton()
@@ -517,6 +624,7 @@ func App(dial Dialer) func() {
 						a.bindMouse(a.img)
 						a.bindKeyboard(a.img)
 						a.bindClipboard()
+						a.bindScale()
 						a.cursorOverlay()
 					})
 				})
