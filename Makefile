@@ -1,6 +1,6 @@
 export CGO_ENABLED := 0
 
-.PHONY: test lint build-windows build
+.PHONY: test lint build-windows build build-probe
 
 test:
 	go test ./...
@@ -14,3 +14,7 @@ build-windows:
 
 build:
 	go build -o build/ard ./cmd/ard
+
+build-probe:
+	GOOS=linux GOARCH=amd64 go build -o build/ardprobe ./tools/ardprobe
+	GOOS=windows GOARCH=amd64 go build -o build/ardprobe.exe ./tools/ardprobe
