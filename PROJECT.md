@@ -21,7 +21,31 @@
 
 ### 协议资料说明
 
-协议细节来自社区逆向文档（iShareScreen 的 `docs/apple_vnc_rfc.md`），不是 Apple 官方规范。文档中有若干字段标为 revision gap，type 30 的细节在不同来源之间互相矛盾。下文所有协议行为都要以目标 Mac 的实测结果为准。
+协议细节来自社区逆向资料，不是 Apple 官方规范：
+
+- zDesk 的 `docs/apple-vnc-889.md`（MIT，在 macOS 26.5–26.6 虚拟机上实测，标准模式写得最细）。
+- Pomona 的 `docs/protocol.md`（MIT，只做标准模式，内容基于 zDesk 并补充了实测）。
+- iShareScreen 的 `docs/apple_vnc_rfc.md`（AGPL，偏重高性能模式；有几处已被 zDesk 实测推翻，见下）。
+
+各来源有冲突时，以实测结论为准；最终以目标 Mac 的实测结果为准。
+
+### 已核对的协议要点（标准模式）
+
+实现时按下列结论执行，不按 iShareScreen 文档中被推翻的写法：
+
+- **标准模式共享物理屏幕**：不发送 `SetDisplayConfiguration`（0x1d），那是高性能模式创建虚拟显示器用的。
+- **ClientInit 发 `0x81`**：`0x01` 共享屏幕，`0x80` 请求扩展 ServerInit。不设 `0x40`，以免触发 session-select。
+- **扩展 ServerInit**：name 字段前 22 字节是结构：`u16 0`、`u32 flags`、16 字节"可接受的客户端消息类型"位图，之后才是名字。
+- **明文 prelude**：依次连续发送 ViewerInfo（固定 66 字节）、SetMode(1)、AutoPasteboard(1)、SetEncryption 命令 1、SetEncryption 命令 2，中间不等待回复。随后读到 0x44f rekey 为止，期间可能收到 Bell 或 MiscStatus，需要跳过。
+- **SetEncodings 只能在记录层建立之后发**：明文阶段发送会导致拿不到画面。
+- **记录层**：一条消息可以跨多条记录，一条记录也可能含上一条消息的结尾和下一条消息的开头。必须把记录体拼接成连续字节流后再按 RFB 解析，不能把一条记录当作一条消息。
+- **arming 时机**：收到第一个 AppleDisplayLayout（0x451）之后，才发送 `AutoFrameBufferUpdate`（0x09，`u16 version=1`、`u32` 间隔微秒、x/y/w/h），并补一次非增量 `FramebufferUpdateRequest`。之后每收到一个 0x451 都要重新 arming。间隔填 `0xffffffff` 表示关闭推送，不是"所有屏幕"。
+- **Mac 写更新时不读输入**：读 goroutine 必须持续读 socket，不能因为解码或绘制而阻塞。
+- **未知消息类型无法确定长度**：Apple 自己的客户端遇到未知的服务端消息类型就断开，本项目也一样，不猜长度。SetEncodings 里只声明能读取或能跳过的编码。
+- **指针掩码**：bit 1 是右键，bit 2 是中键，与标准 RFB 相反。滚轮用 0x17 的 scroll-wheel 事件（58 字节），不用掩码里的滚轮位。
+- **修饰键 keysym**：`Alt_L/R`、`Super_L/R` 到 Mac 上都是 Command，`Meta_L/R` 是 Option。所以 PC 键盘的 Alt 要发成 Meta。
+- **Type 30 实测参数**：macOS 26 用 RFC 5054 的 4096 位群、`g=5`，凭据用 AES-128-**ECB** 加密，密钥为 `MD5(左补零到密钥长度的共享密钥)`。iShareScreen 文档写的 1024 位群和 CBC 不对。
+- **登录失败不区分原因**：密码错误和账户没有远程管理权限，返回的结果相同。Mac 的"远程管理"里要把账户加入访问列表，并至少授予"观察"和"控制"权限。
 
 ## 2. 技术选型
 
@@ -51,8 +75,8 @@ internal/
     rsa1/                Type 33：RSA1 信封与 DER 公钥请求
     dh/                  Type 30（遗留方案，最后实现，默认不选）
   record/                AES-128-CBC 记录层：0x44f 重新分配密钥、SHA-1 校验、序号
-  session/               会话状态机 S0–S9、prelude、SetDisplayConfiguration、SetEncodings、AutoFrameBufferUpdate
-  encoding/              服务端编码：Raw、zlib(0x06)、CursorImage(0x450)、AppleDisplayLayout(0x451) 等；后续加 0x3ea/0x3f3
+  session/               会话流程：ServerInit、明文 prelude、SetPixelFormat、SetEncodings、按 0x451 arming
+  encoding/              服务端编码：Raw、zlib(0x06)、ZRLE(16)、CursorImage(0x450)、AppleDisplayLayout(0x451) 及元数据；后续加 0x3f3
   framebuffer/           帧缓冲与双缓冲，记录脏区域
   input/                 Windows 键位到 X keysym 的映射，修饰键状态，坐标换算（scaled/backing）
   clipboard/             剪贴板同步（AutoPasteboard 0x15）
@@ -69,7 +93,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 ### 坐标与缩放
 
-`AppleDisplayLayout (0x451)` 同时给出两组尺寸：**scaled**（逻辑尺寸，用于窗口大小和输入坐标换算）和 **backing**（像素尺寸，用于帧缓冲）。指针坐标的换算方式是：窗口坐标 → 按 Fit 规则去掉黑边 → 映射到 scaled 坐标。
+`AppleDisplayLayout (0x451)` 同时给出两组尺寸：**points**（逻辑尺寸）和 **framebuffer 像素尺寸**（矩形坐标以它为准）。帧缓冲按像素尺寸分配。指针坐标的换算方式是：窗口坐标 → 按 Fit 规则去掉黑边 → 映射到帧缓冲像素坐标。如果用了 `SetServerScaling`，Mac 仍按缩放前的像素读取指针，所以要再除以生效中的缩放系数。
 
 ## 4. 阶段计划
 
@@ -86,10 +110,10 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 ### 第 1 阶段：协议核心（命令行，无 GUI）
 
-1. `rfb`：完成版本握手和认证类型解析。
-2. `auth/srp`、`auth/rsa1`：实现 type 33。如果 Mac 也提供 36，再实现 36，两者共享 SRP 代码。
-3. `record`：处理 0x44f 重新分配密钥，实现 AES-128-CBC 记录层，包括 SHA-1 校验和发送/接收序号。
-4. `session`：ClientInit `0xC1` → ServerInit → ViewerInfo → SetEncryption(1) → SetEncryption(2) → 加密 preface（SetDisplayConfiguration、SetEncodings）→ AutoFrameBufferUpdate。这一阶段只声明能解码的编码，先只声明 Raw 和 zlib。
+1. `rfb` + `tools/ardprobe -list`：完成版本握手，读取并打印认证类型列表，然后断开。**这一步不发送任何凭据。**
+2. `record`：处理 0x44f rekey，实现 AES-128-CBC 记录层，包括 SHA-1 校验、发送/接收序号，以及把记录体还原为连续字节流。
+3. 认证，顺序与 Apple 自己的客户端一致：先 33（RSA1 + SRP，kind 2，iShareScreen 实测可用），再 36（直接 SRP），最后 30（DH，zDesk、Pomona、TigerVNC 实测可用）。客户端只尝试服务端列出的类型。33 和 36 共用 SRP 代码，SRP 要校验服务端的 M2。
+4. `session`：ClientInit `0x81` → 扩展 ServerInit → 明文 prelude（见第 1 节）→ 读到 0x44f → 记录层内发 SetPixelFormat、SetEncodings → 收到 0x451 后 arming。这一阶段只声明能读取或能跳过的编码：Raw、zlib、ZRLE、光标、布局和元数据。
 5. `tools/ardprobe`：完成登录，把首帧保存为 PNG，然后发送一次点击，再保存第二帧。
 
 **单元测试**：
@@ -105,7 +129,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 - 连接页：主机、端口、用户名、密码，以及连接按钮和错误提示。
 - 会话窗口：`ui.Image(bitmap)` 以 `Contain` 方式铺满窗口，挂 `Focusable().OnKey/OnKeyUp/OnPointer/OnScroll`。
 - 远程光标：按 0x450 的缓存规则维护光标（STORE 和 SELECT），在本地指针位置绘制。
-- 键位映射：Windows 的 Ctrl、Alt、Win 映射到 Mac 的 Cmd、Option、Control，提供可切换的预设。窗口失焦时发送所有修饰键的抬起事件，防止修饰键卡住。
+- 键位映射：Windows 的 Ctrl、Alt、Win 映射到 Mac 的 Cmd、Option、Control，提供可切换的预设。发送时 Option 用 `Meta_L/R`，Command 用 `Super_L/R`（见第 1 节）。Mac 不会自动重复按住的键，所以按键重复要发成"抬起 + 按下"。窗口失焦时发送所有修饰键的抬起事件，防止修饰键卡住。
+- 鼠标：右键和中键的掩码位按 Apple 的定义发送；滚轮用 0x17 scroll-wheel 事件，一格约 40 点。
 - 状态栏：分辨率、帧率、延迟、断开按钮。
 
 **验收**（在 Windows 上连接 Retina Mac）：
@@ -118,8 +143,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 ### 第 3 阶段：体验完善
 
-- 剪贴板文本双向同步（0x15）。
-- 动态分辨率：窗口缩放后发送新的 SetDisplayConfiguration，并处理 0x451。
+- 剪贴板文本双向同步：MiscStatus 2 → 0x0b 拉取 → 0x1f 内容；本地变化时发送 0x1f。
+- 缩放：标准模式不能改变 Mac 的分辨率，窗口缩放只做本地缩放。客户端是 1x 屏而 Mac 是 Retina 时，可以用 `SetServerScaling`（0x08）让 Mac 先缩小再编码，降低带宽。
 - 断线重连，连接配置持久化，可选把密码存入 Windows 凭据管理器。
 - Apple 静态图编码：0x3ea 和/或 0x3f3，用来降低带宽。实现后才在 SetEncodings 中声明。
 - 系统级快捷键（Win 键、Alt+Tab）：mygo 拦截不到这些键。若有需要，评估用 `WH_KEYBOARD_LL` 低级键盘钩子（`golang.org/x/sys/windows`）实现，做成可选开关。
@@ -144,7 +169,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| 协议是逆向得到的，macOS 更新后可能改变 | 连接失败 | 记录每个已验证的 macOS 版本；不认识的消息一律跳过；保留抓包回放测试 |
+| 协议是逆向得到的，macOS 更新后可能改变 | 连接失败 | 记录每个已验证的 macOS 版本；矩形编码和元数据能确定长度的才跳过，未知消息类型直接断开并记录日志；保留抓包回放测试 |
 | Type 30 的细节在各来源之间矛盾 | 该认证分支可能无法实现 | 优先实现 33/36；30 只作兼容兜底，默认不选，防止降级攻击 |
 | mygo 仍是 beta | API 可能变化 | 固定版本；UI 层和协议层解耦，协议层不依赖 mygo |
 | `Bitmap.Update` 整帧上传，4K 下带宽大 | 帧率低 | 先实测；必要时降低分辨率，或研究按区域更新 |
@@ -161,6 +186,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 ## 7. 参考资料
 
+- [zDesk：Apple RFB 003.889, as measured](https://github.com/andrewtheguy/zdesk/blob/cc4ef5ea21d260957164be9f0ce83790fd3b357e/docs/apple-vnc-889.md)（MIT）
+- [Pomona：protocol.md](https://github.com/dehesselle/pomona/blob/e9ce05b1715d2b69fb39b66da2ac8c07e40e17eb/docs/protocol.md)（MIT）
 - [iShareScreen：Apple VNC High-Performance Extension（逆向协议文档）](https://github.com/renegadelink/isharescreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/docs/apple_vnc_rfc.md)
 - [iShareScreen README](https://github.com/renegadelink/isharescreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/README.md)
 - [Pippin（Rust Linux 客户端）](https://github.com/jonesy827/pippin)
