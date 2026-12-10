@@ -1,0 +1,632 @@
+// Package session 完成认证之后的会话建立，并处理记录层内的服务端消息。
+package session
+
+import (
+	"bufio"
+	"compress/zlib"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"sync"
+
+	"github.com/rehtt/ard/internal/auth/rsa1"
+	"github.com/rehtt/ard/internal/record"
+	"github.com/rehtt/ard/internal/rfb"
+)
+
+// 来自网络的各种长度上限。
+const (
+	maxDimension   = 16384
+	maxNameField   = 64 << 10
+	maxCutText     = 1 << 20
+	maxMiscStatus  = 64 << 10
+	maxZlibBody    = 64 << 20
+	maxCursorBody  = 4 << 20
+	maxDisplayInfo = 32
+	maxDisplays    = 25
+	displayRecord  = 0x38
+	layoutHeader   = 0x14
+)
+
+// 矩形编码。
+const (
+	encRaw          = 0
+	encZlib         = 6
+	encCursorPos    = 1100
+	encDisplayInfo  = 1101
+	encRekey        = 1103
+	encCursorImage  = 1104
+	encLayout       = 1105
+	encVendorKeysym = 1107
+	encKeyboardSrc  = 1109
+	encDesktopSize  = -223
+	encLastRect     = -224
+)
+
+// ServerInit 的 flags。
+const (
+	flagObserveOnly = 0x01
+	flagNoCapture   = 0x08
+)
+
+type ServerInit struct {
+	Width, Height uint16
+	Name          string
+	Flags         uint32
+	Commands      [16]byte // Mac 接受的客户端消息类型位图。
+}
+
+// Accepts 判断 Mac 是否接受该类型的客户端消息；类型 t 对应第 t/8 字节的第 7-t%8 位。
+func (s ServerInit) Accepts(messageType byte) bool {
+	return s.Commands[messageType/8]&(0x80>>(messageType%8)) != 0
+}
+
+type Layout struct {
+	PointsWidth, PointsHeight int
+	PixelWidth, PixelHeight   int
+}
+
+// Update 描述一条服务端消息带来的变化。
+type Update struct {
+	Rects      []image.Rectangle // 本次写入了像素的区域
+	Layout     *Layout           // 本次收到的最后一个显示布局，没有则为 nil
+	Resized    bool              // 帧缓冲大小变了
+	Bell       bool
+	MiscStatus []uint16 // 本次收到的 MiscStatus 命令
+}
+
+// Session 是已建立的屏幕共享会话。ReadUpdate 只能在一个 goroutine 里调用；
+// 发送方法由互斥锁保护，可以从其他 goroutine 调用。
+type Session struct {
+	info ServerInit
+	fb   *image.RGBA
+	br   *bufio.Reader // 记录层之上的读取端
+
+	mu sync.Mutex // 保护 w
+	w  *record.Writer
+
+	zin *zlibInput
+	zr  io.ReadCloser
+}
+
+// Connect 完成版本握手、类型 33 认证和会话建立。服务端没提供 33 时返回错误。
+func Connect(rw io.ReadWriter, username, password string) (*Session, error) {
+	types, err := rfb.Handshake(rw)
+	if err != nil {
+		return nil, err
+	}
+	if !containsByte(types, rfb.SecurityAppleRSA) {
+		return nil, errors.New("服务端未提供认证类型 33")
+	}
+	result, err := rsa1.Authenticate(rw, username, password)
+	if err != nil {
+		return nil, err
+	}
+	return Start(rw, result.WrapKey)
+}
+
+func containsByte(list []byte, b byte) bool {
+	for _, v := range list {
+		if v == b {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) ServerInit() ServerInit { return s.info }
+
+// Framebuffer 返回当前帧缓冲。大小变化后会换成新的对象。
+func (s *Session) Framebuffer() *image.RGBA { return s.fb }
+
+func checkDimensions(what string, w, h int) error {
+	if w < 1 || w > maxDimension || h < 1 || h > maxDimension {
+		return fmt.Errorf("%s尺寸 %d×%d 超出范围 1..%d", what, w, h, maxDimension)
+	}
+	return nil
+}
+
+// Start 从 ClientInit 开始建立会话（认证已完成）。
+func Start(rw io.ReadWriter, wrapKey [16]byte) (*Session, error) {
+	// 明文阶段和记录层共用同一个 bufio.Reader，避免已缓冲的记录数据丢失。
+	plain := bufio.NewReader(rw)
+	if _, err := rw.Write([]byte{0x81}); err != nil {
+		return nil, fmt.Errorf("发送 ClientInit：%w", err)
+	}
+	info, err := readServerInit(plain)
+	if err != nil {
+		return nil, err
+	}
+	if info.Flags&flagObserveOnly != 0 {
+		return nil, errors.New("服务端只允许观察（ServerInit flags 带 0x01）")
+	}
+	if info.Flags&flagNoCapture != 0 {
+		return nil, errors.New("服务端不允许截屏（ServerInit flags 带 0x08）")
+	}
+	if _, err := rw.Write(buildPrelude()); err != nil {
+		return nil, fmt.Errorf("发送明文 prelude：%w", err)
+	}
+	key, iv, err := readRekey(plain, wrapKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{
+		info: info,
+		fb:   image.NewRGBA(image.Rect(0, 0, int(info.Width), int(info.Height))),
+		br:   bufio.NewReader(record.NewReader(plain, key, iv)),
+		w:    record.NewWriter(rw, key, iv),
+	}
+	if err := s.send(buildSetPixelFormat()); err != nil {
+		return nil, fmt.Errorf("发送 SetPixelFormat：%w", err)
+	}
+	if err := s.send(buildSetEncodings()); err != nil {
+		return nil, fmt.Errorf("发送 SetEncodings：%w", err)
+	}
+	return s, nil
+}
+
+func (s *Session) send(msg []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.WriteMessage(msg)
+}
+
+func readServerInit(r io.Reader) (ServerInit, error) {
+	var head [24]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return ServerInit{}, fmt.Errorf("读取 ServerInit：%w", noEOF(err))
+	}
+	var info ServerInit
+	info.Width = binary.BigEndian.Uint16(head[0:2])
+	info.Height = binary.BigEndian.Uint16(head[2:4])
+	if err := checkDimensions("ServerInit", int(info.Width), int(info.Height)); err != nil {
+		return ServerInit{}, err
+	}
+	nameLen := binary.BigEndian.Uint32(head[20:24])
+	if nameLen > maxNameField {
+		return ServerInit{}, fmt.Errorf("ServerInit 名字字段长度 %d 超过上限 %d", nameLen, maxNameField)
+	}
+	field := make([]byte, nameLen)
+	if _, err := io.ReadFull(r, field); err != nil {
+		return ServerInit{}, fmt.Errorf("读取 ServerInit 名字：%w", noEOF(err))
+	}
+	if len(field) >= 22 && field[0] == 0 && field[1] == 0 {
+		info.Flags = binary.BigEndian.Uint32(field[2:6])
+		copy(info.Commands[:], field[6:22])
+		field = field[22:]
+	}
+	info.Name = string(field)
+	return info, nil
+}
+
+func noEOF(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+func buildPrelude() []byte {
+	p := make([]byte, 0, 98)
+	viewer := make([]byte, 66)
+	viewer[0] = 0x21
+	binary.BigEndian.PutUint16(viewer[2:], 62)
+	binary.BigEndian.PutUint16(viewer[4:], 1)
+	for i, v := range []uint32{2, 6, 1, 0, 26, 6, 2} {
+		binary.BigEndian.PutUint32(viewer[6+4*i:], v)
+	}
+	viewer[34] = 0xB0
+	viewer[36] = 0x0C
+	viewer[37] = 0x03
+	viewer[38] = 0x90
+	viewer[44] = 0x40
+	p = append(p, viewer...)
+	p = append(p, 0x0a, 0x00, 0x00, 0x01)
+	p = append(p, 0x15, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00)
+	p = append(p, 0x12, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01)
+	p = append(p, 0x12, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00)
+	return p
+}
+
+func buildSetPixelFormat() []byte {
+	return []byte{
+		0, 0, 0, 0,
+		32, 24, 0, 1,
+		0, 255, 0, 255, 0, 255,
+		16, 8, 0,
+		0, 0, 0,
+	}
+}
+
+func buildSetEncodings() []byte {
+	encodings := []int32{encRaw, encCursorPos, encDisplayInfo, encRekey, encCursorImage, encLayout,
+		encVendorKeysym, encKeyboardSrc, encDesktopSize, encLastRect, encZlib}
+	msg := make([]byte, 4, 4+4*len(encodings))
+	msg[0] = 2
+	binary.BigEndian.PutUint16(msg[2:], uint16(len(encodings)))
+	for _, e := range encodings {
+		msg = binary.BigEndian.AppendUint32(msg, uint32(e))
+	}
+	return msg
+}
+
+// readRekey 在明文阶段读取消息，直到收到 0x44f rekey。
+func readRekey(r *bufio.Reader, wrapKey [16]byte) (key, iv [16]byte, err error) {
+	for {
+		t, err := r.ReadByte()
+		if err != nil {
+			return key, iv, fmt.Errorf("等待 rekey：%w", noEOF(err))
+		}
+		switch t {
+		case 0x02:
+		case 0x14:
+			if _, _, err := readMiscStatus(r); err != nil {
+				return key, iv, err
+			}
+		case 0x00:
+			var head [3]byte
+			if _, err := io.ReadFull(r, head[:]); err != nil {
+				return key, iv, fmt.Errorf("读取 FramebufferUpdate：%w", noEOF(err))
+			}
+			count := binary.BigEndian.Uint16(head[1:])
+			if count == 0 {
+				continue
+			}
+			rect, err := readRectHeader(r)
+			if err != nil {
+				return key, iv, err
+			}
+			if rect.encoding != encRekey || count != 1 {
+				return key, iv, fmt.Errorf("明文阶段收到非 rekey 的矩形（编码 %d，数量 %d）", rect.encoding, count)
+			}
+			var body [record.RekeyLength]byte
+			if _, err := io.ReadFull(r, body[:]); err != nil {
+				return key, iv, fmt.Errorf("读取 rekey：%w", noEOF(err))
+			}
+			_, key, iv, err = record.UnwrapRekey(wrapKey[:], body[:])
+			return key, iv, err
+		default:
+			return key, iv, fmt.Errorf("明文阶段收到未知消息类型 0x%02x（%d）", t, t)
+		}
+	}
+}
+
+// readMiscStatus 读取 MiscStatus（类型字节已读），返回命令（正文不足 4 字节时 ok 为 false）。
+func readMiscStatus(r io.Reader) (command uint16, ok bool, err error) {
+	var head [3]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return 0, false, fmt.Errorf("读取 MiscStatus：%w", noEOF(err))
+	}
+	length := int(binary.BigEndian.Uint16(head[1:]))
+	if length > maxMiscStatus {
+		return 0, false, fmt.Errorf("MiscStatus 长度 %d 超过上限", length)
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return 0, false, fmt.Errorf("读取 MiscStatus 正文：%w", noEOF(err))
+	}
+	if length >= 4 {
+		return binary.BigEndian.Uint16(body[2:4]), true, nil
+	}
+	return 0, false, nil
+}
+
+type rectHeader struct {
+	x, y, w, h int
+	encoding   int32
+}
+
+func readRectHeader(r io.Reader) (rectHeader, error) {
+	var b [12]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return rectHeader{}, fmt.Errorf("读取矩形头：%w", noEOF(err))
+	}
+	return rectHeader{
+		x: int(binary.BigEndian.Uint16(b[0:])), y: int(binary.BigEndian.Uint16(b[2:])),
+		w: int(binary.BigEndian.Uint16(b[4:])), h: int(binary.BigEndian.Uint16(b[6:])),
+		encoding: int32(binary.BigEndian.Uint32(b[8:])),
+	}, nil
+}
+
+func discard(r io.Reader, n int64) error {
+	if _, err := io.CopyN(io.Discard, r, n); err != nil {
+		return noEOF(err)
+	}
+	return nil
+}
+
+// ReadUpdate 读取并处理一条服务端消息。只能在一个 goroutine 里调用。
+func (s *Session) ReadUpdate() (Update, error) {
+	var u Update
+	t, err := s.br.ReadByte()
+	if err != nil {
+		return u, fmt.Errorf("读取服务端消息：%w", err)
+	}
+	switch t {
+	case 0x00:
+		return u, s.readFramebufferUpdate(&u)
+	case 0x02:
+		u.Bell = true
+	case 0x03:
+		var head [7]byte
+		if _, err := io.ReadFull(s.br, head[:]); err != nil {
+			return u, fmt.Errorf("读取 ServerCutText：%w", noEOF(err))
+		}
+		n := binary.BigEndian.Uint32(head[3:])
+		if n > maxCutText {
+			return u, fmt.Errorf("ServerCutText 长度 %d 超过上限 %d", n, maxCutText)
+		}
+		if err := discard(s.br, int64(n)); err != nil {
+			return u, fmt.Errorf("读取 ServerCutText 正文：%w", err)
+		}
+	case 0x14:
+		command, ok, err := readMiscStatus(s.br)
+		if err != nil {
+			return u, err
+		}
+		if ok {
+			u.MiscStatus = append(u.MiscStatus, command)
+		}
+	default:
+		return u, fmt.Errorf("未知服务端消息类型 0x%02x（%d）", t, t)
+	}
+	return u, nil
+}
+
+func (s *Session) readFramebufferUpdate(u *Update) error {
+	var head [3]byte
+	if _, err := io.ReadFull(s.br, head[:]); err != nil {
+		return fmt.Errorf("读取 FramebufferUpdate：%w", noEOF(err))
+	}
+	count := int(binary.BigEndian.Uint16(head[1:]))
+loop:
+	for i := 0; i < count; i++ {
+		rect, err := readRectHeader(s.br)
+		if err != nil {
+			return err
+		}
+		switch rect.encoding {
+		case encRaw, encZlib:
+			if err := s.readPixels(rect, u); err != nil {
+				return err
+			}
+		case encCursorPos:
+		case encDisplayInfo:
+			err = s.skipDisplayInfo()
+		case encRekey:
+			return errors.New("Mac 发起了第二次 rekey，不支持") //nolint:staticcheck // Mac 是专有名词。
+		case encCursorImage:
+			err = s.skipCursorImage()
+		case encLayout:
+			err = s.readLayout(u)
+		case encVendorKeysym, encKeyboardSrc:
+			err = s.skipLengthPrefixed("键盘相关矩形")
+		case encDesktopSize:
+			if err = checkDimensions("桌面", rect.w, rect.h); err == nil {
+				s.resize(rect.w, rect.h, u)
+			}
+		case encLastRect:
+			break loop
+		default:
+			return fmt.Errorf("未知矩形编码 %d（0x%x）", rect.encoding, uint32(rect.encoding))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if u.Layout != nil {
+		return s.arm()
+	}
+	return nil
+}
+
+func (s *Session) skipDisplayInfo() error {
+	var b [10]byte
+	if _, err := io.ReadFull(s.br, b[:]); err != nil {
+		return fmt.Errorf("读取 DisplayInfo：%w", noEOF(err))
+	}
+	n := int(binary.BigEndian.Uint16(b[8:]))
+	if n > maxDisplayInfo {
+		return fmt.Errorf("DisplayInfo 显示器数量 %d 超过上限 %d", n, maxDisplayInfo)
+	}
+	if err := discard(s.br, int64(n)*28); err != nil {
+		return fmt.Errorf("读取 DisplayInfo 正文：%w", err)
+	}
+	return nil
+}
+
+func (s *Session) skipCursorImage() error {
+	var b [8]byte
+	if _, err := io.ReadFull(s.br, b[:]); err != nil {
+		return fmt.Errorf("读取光标图像：%w", noEOF(err))
+	}
+	n := binary.BigEndian.Uint32(b[4:])
+	if n > maxCursorBody {
+		return fmt.Errorf("光标图像长度 %d 超过上限 %d", n, maxCursorBody)
+	}
+	if err := discard(s.br, int64(n)); err != nil {
+		return fmt.Errorf("读取光标图像正文：%w", err)
+	}
+	return nil
+}
+
+func (s *Session) skipLengthPrefixed(what string) error {
+	var b [2]byte
+	if _, err := io.ReadFull(s.br, b[:]); err != nil {
+		return fmt.Errorf("读取%s：%w", what, noEOF(err))
+	}
+	if err := discard(s.br, int64(binary.BigEndian.Uint16(b[:]))); err != nil {
+		return fmt.Errorf("读取%s正文：%w", what, err)
+	}
+	return nil
+}
+
+func (s *Session) resize(w, h int, u *Update) {
+	if s.fb.Bounds().Dx() == w && s.fb.Bounds().Dy() == h {
+		return
+	}
+	s.fb = image.NewRGBA(image.Rect(0, 0, w, h))
+	u.Resized = true
+}
+
+func (s *Session) readLayout(u *Update) error {
+	var lb [2]byte
+	if _, err := io.ReadFull(s.br, lb[:]); err != nil {
+		return fmt.Errorf("读取显示布局：%w", noEOF(err))
+	}
+	length := int(binary.BigEndian.Uint16(lb[:]))
+	if length < layoutHeader {
+		return fmt.Errorf("显示布局长度 %d 小于 %d", length, layoutHeader)
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(s.br, body); err != nil {
+		return fmt.Errorf("读取显示布局正文：%w", noEOF(err))
+	}
+	displays := int(binary.BigEndian.Uint16(body[0x12:]))
+	if displays < 1 || displays > maxDisplays {
+		return fmt.Errorf("显示布局显示器数量 %d 不在 1..%d", displays, maxDisplays)
+	}
+	if length < layoutHeader+displays*displayRecord {
+		return fmt.Errorf("显示布局长度 %d 不足以容纳 %d 个显示器", length, displays)
+	}
+	l := &Layout{
+		PointsWidth:  int(binary.BigEndian.Uint16(body[2:])),
+		PointsHeight: int(binary.BigEndian.Uint16(body[4:])),
+		PixelWidth:   int(binary.BigEndian.Uint16(body[6:])),
+		PixelHeight:  int(binary.BigEndian.Uint16(body[8:])),
+	}
+	if l.PixelWidth != 0 && l.PixelHeight != 0 {
+		if err := checkDimensions("显示布局像素", l.PixelWidth, l.PixelHeight); err != nil {
+			return err
+		}
+		s.resize(l.PixelWidth, l.PixelHeight, u)
+	}
+	u.Layout = l
+	return nil
+}
+
+// arm 在收到显示布局后开启服务端推送，并请求一次完整画面。
+func (s *Session) arm() error {
+	b := s.fb.Bounds()
+	w, h := uint16(b.Dx()), uint16(b.Dy())
+	auto := make([]byte, 16)
+	auto[0] = 0x09
+	binary.BigEndian.PutUint16(auto[2:], 1)
+	binary.BigEndian.PutUint16(auto[12:], w)
+	binary.BigEndian.PutUint16(auto[14:], h)
+	if err := s.send(auto); err != nil {
+		return fmt.Errorf("发送 AutoFrameBufferUpdate：%w", err)
+	}
+	req := make([]byte, 10)
+	req[0] = 0x03
+	binary.BigEndian.PutUint16(req[6:], w)
+	binary.BigEndian.PutUint16(req[8:], h)
+	if err := s.send(req); err != nil {
+		return fmt.Errorf("发送 FramebufferUpdateRequest：%w", err)
+	}
+	return nil
+}
+
+// readPixels 读取 Raw 或 zlib 矩形并写入帧缓冲。逐行读取，避免按网络给的尺寸一次分配大块内存。
+func (s *Session) readPixels(rect rectHeader, u *Update) error {
+	if rect.w == 0 || rect.h == 0 {
+		return nil
+	}
+	bounds := s.fb.Bounds()
+	if rect.x+rect.w > bounds.Dx() || rect.y+rect.h > bounds.Dy() {
+		return fmt.Errorf("矩形 (%d,%d,%d,%d) 超出帧缓冲 %d×%d",
+			rect.x, rect.y, rect.w, rect.h, bounds.Dx(), bounds.Dy())
+	}
+	var src io.Reader = s.br
+	if rect.encoding == encZlib {
+		var err error
+		if src, err = s.zlibSource(); err != nil {
+			return err
+		}
+	}
+	row := make([]byte, rect.w*4)
+	for y := 0; y < rect.h; y++ {
+		if _, err := io.ReadFull(src, row); err != nil {
+			return fmt.Errorf("读取像素（编码 %d）：%w", rect.encoding, noEOF(err))
+		}
+		dst := s.fb.Pix[s.fb.PixOffset(rect.x, rect.y+y):]
+		for i := 0; i < rect.w*4; i += 4 {
+			dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i+2], row[i+1], row[i], 255
+		}
+	}
+	u.Rects = append(u.Rects, image.Rect(rect.x, rect.y, rect.x+rect.w, rect.y+rect.h))
+	return nil
+}
+
+// zlibSource 把本矩形的压缩正文追加到输入缓冲区，并返回整个会话共用的 zlib 解压流。
+func (s *Session) zlibSource() (io.Reader, error) {
+	var b [4]byte
+	if _, err := io.ReadFull(s.br, b[:]); err != nil {
+		return nil, fmt.Errorf("读取 zlib 长度：%w", noEOF(err))
+	}
+	n := binary.BigEndian.Uint32(b[:])
+	if n > maxZlibBody {
+		return nil, fmt.Errorf("zlib 正文长度 %d 超过上限 %d", n, maxZlibBody)
+	}
+	if s.zin == nil {
+		s.zin = &zlibInput{}
+	}
+	if _, err := io.CopyN(s.zin, s.br, int64(n)); err != nil {
+		return nil, fmt.Errorf("读取 zlib 正文：%w", noEOF(err))
+	}
+	if s.zr == nil {
+		zr, err := zlib.NewReader(s.zin)
+		if err != nil {
+			return nil, fmt.Errorf("初始化 zlib：%w", err)
+		}
+		s.zr = zr
+	}
+	return s.zr, nil
+}
+
+// errZlibStarved 表示输入缓冲区读空而解压还没结束。
+var errZlibStarved = errors.New("zlib 压缩数据不完整")
+
+// zlibInput 是 zlib 流的输入缓冲区。
+//
+// compress/flate 一旦从底层读到错误（包括 io.EOF）就永久保留，之后所有读取都失败。
+// 所以读空时不能返回 io.EOF，而是返回 errZlibStarved。Mac 在每个矩形末尾 sync flush，
+// 解出 w*h*4 字节所需的数据必然已在缓冲区里，读空只可能是数据不完整，此时会话本就不可再用。
+// 实现 io.ByteReader，使 flate 不再额外套 bufio 提前读走数据。
+type zlibInput struct {
+	buf []byte
+	pos int
+}
+
+func (z *zlibInput) Write(p []byte) (int, error) {
+	// 先丢弃已读过的数据，避免长时间会话中缓冲区不断增长。
+	if z.pos > 0 {
+		z.buf = z.buf[:copy(z.buf, z.buf[z.pos:])]
+		z.pos = 0
+	}
+	z.buf = append(z.buf, p...)
+	return len(p), nil
+}
+
+func (z *zlibInput) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if z.pos == len(z.buf) {
+		return 0, errZlibStarved
+	}
+	n := copy(p, z.buf[z.pos:])
+	z.pos += n
+	return n, nil
+}
+
+func (z *zlibInput) ReadByte() (byte, error) {
+	if z.pos == len(z.buf) {
+		return 0, errZlibStarved
+	}
+	b := z.buf[z.pos]
+	z.pos++
+	return b, nil
+}

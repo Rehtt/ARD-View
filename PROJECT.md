@@ -118,7 +118,9 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 - 已完成：版本握手、记录层、SRP-6a、认证类型 33。
 - 真机验证：`ardprobe -user` 用 Mac 账户登录成功，服务端证明 M2 校验通过。这说明 RSA1 封装格式、SRP 公式（含空用户名的 x 和 M1）、M2 公式与真机一致。
-- 下一步：ClientInit、扩展 ServerInit、明文 prelude、rekey，进入记录层后拿到第一帧画面。
+- 已完成：ClientInit、扩展 ServerInit、明文 prelude、rekey、记录层、SetPixelFormat/SetEncodings、显示布局后 arming、Raw 与 zlib 解码。
+- 真机验证：`ardprobe -snapshot` 拿到 1920×1080 的第一帧（Mac 锁屏界面），画面完整、颜色正确（红蓝通道未接反）。Mac 菜单栏显示"你的屏幕正在被观察"，是否已获得控制权要在输入步骤中确认。
+- 下一步：键盘鼠标输入。验收标准为点击后第二帧出现对应变化。
 
 ### 第 1 阶段：协议核心（命令行，无 GUI）
 
