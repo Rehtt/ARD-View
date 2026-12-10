@@ -3,9 +3,11 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -20,6 +22,38 @@ type fakeRemote struct {
 	closed  chan struct{}
 	fb      *image.RGBA
 	closes  atomic.Int32
+
+	mu    sync.Mutex
+	sent  []sentEvent
+	noScr bool // 为真时 ServerInit 不声明接受滚轮
+}
+
+// sentEvent 记录一次 SendPointer 或 SendScroll 调用。
+type sentEvent struct {
+	scroll bool
+	mask   uint8
+	dx, dy int
+	x, y   int
+}
+
+func (f *fakeRemote) SendPointer(mask uint8, x, y int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, sentEvent{mask: mask, x: x, y: y})
+	return nil
+}
+
+func (f *fakeRemote) SendScroll(dx, dy, x, y int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, sentEvent{scroll: true, dx: dx, dy: dy, x: x, y: y})
+	return nil
+}
+
+func (f *fakeRemote) events() []sentEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sentEvent(nil), f.sent...)
 }
 
 func newFakeRemote() *fakeRemote {
@@ -43,7 +77,11 @@ func (f *fakeRemote) ReadUpdate() (session.Update, error) {
 }
 func (f *fakeRemote) Framebuffer() *image.RGBA { return f.fb }
 func (f *fakeRemote) ServerInit() session.ServerInit {
-	return session.ServerInit{Width: 8, Height: 6, Name: "测试Mac"}
+	si := session.ServerInit{Width: 8, Height: 6, Name: "测试Mac"}
+	if !f.noScr {
+		si.Commands[0x17/8] |= 0x80 >> (0x17 % 8)
+	}
+	return si
 }
 func (f *fakeRemote) Close() error {
 	if f.closes.Add(1) == 1 {
@@ -207,4 +245,188 @@ func TestFrameUpdatesBitmap(t *testing.T) {
 	r.fb = image.NewRGBA(image.Rect(0, 0, 16, 12))
 	r.updates <- session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect}}
 	until(t, tt, "新尺寸", func() bool { return tt.HasText("16×12") })
+}
+
+// withFrame 连接后让假 Remote 送来一帧 w×h，等顶栏显示该尺寸，返回图像元素的框。
+func withFrame(t *testing.T, tt *ui.Tester, r *fakeRemote, w, h int) ui.Rect {
+	t.Helper()
+	r.fb = image.NewRGBA(image.Rect(0, 0, w, h))
+	r.updates <- session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect}}
+	until(t, tt, "帧尺寸", func() bool { return tt.HasText(fmt.Sprintf("%d×%d", w, h)) })
+	box, ok := tt.Find("远程画面")
+	if !ok {
+		t.Fatal("找不到画面元素")
+	}
+	return box
+}
+
+// waitEvents 反复运行帧，直到假 Remote 收到 n 个事件（发送在独立 goroutine）。
+func waitEvents(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []sentEvent {
+	t.Helper()
+	until(t, tt, "发送事件", func() bool { return len(r.events()) >= n })
+	return r.events()
+}
+
+// 帧缓冲 200×100，图像元素铺满窗口剩余区域（宽 480，高随顶栏而定）。
+// 宽高比 2:1，若框比 2:1 更高，则上下有黑边；scale = 480/200 = 2.4 时高 240。
+// 窗口 480×320，顶栏之后的框高小于 320，所以先按框算出 scale 和偏移。
+func expect(box ui.Rect, p ui.Point, fbW, fbH int) (int, int) {
+	scale := box.W / float32(fbW)
+	if s := box.H / float32(fbH); s < scale {
+		scale = s
+	}
+	ox := (box.W - float32(fbW)*scale) / 2
+	oy := (box.H - float32(fbH)*scale) / 2
+	return int((p.X-box.X-ox)/scale + 1e-3), int((p.Y-box.Y-oy)/scale + 1e-3)
+}
+
+func TestClickButtons(t *testing.T) {
+	for _, tc := range []struct {
+		button int
+		mask   uint8
+	}{{0, 0x01}, {1, 0x02}, {2, 0x04}} {
+		tt, r := connectOK(t)
+		box := withFrame(t, tt, r, 200, 100)
+		p := box.Center()
+		wx, wy := expect(box, p, 200, 100)
+		tt.PressButton(p, tc.button, 1)
+		tt.ReleaseButton(p, tc.button)
+		got := waitEvents(t, tt, r, 3)
+		// 移动事件可能先于按下由悬停产生，只比较最后三个。
+		got = got[len(got)-3:]
+		want := []sentEvent{{x: wx, y: wy}, {mask: tc.mask, x: wx, y: wy}, {x: wx, y: wy}}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("按键 %d：第 %d 个事件 %+v，期望 %+v（全部 %+v）", tc.button, i, got[i], want[i], got)
+			}
+		}
+		// 中心点应在帧缓冲中心 (100, 50)。
+		if wx != 100 || wy != 50 {
+			t.Fatalf("手算中心 (%d,%d)", wx, wy)
+		}
+	}
+}
+
+func TestDragSendsMovesWithMask(t *testing.T) {
+	tt, r := connectOK(t)
+	box := withFrame(t, tt, r, 200, 100)
+	// 窗口 480 宽，缩放 2.4：24 DIP 是 10 个像素。起点是帧缓冲 (100,50)，终点 (120,60)。
+	from := box.Center()
+	mid := ui.Point{X: from.X + 24, Y: from.Y + 12}
+	to := ui.Point{X: from.X + 48, Y: from.Y + 24}
+	tt.PressButton(from, 0, 1)
+	tt.MoveTo(mid)
+	tt.MoveTo(to)
+	tt.ReleaseButton(to, 0)
+	until(t, tt, "抬起事件", func() bool {
+		e := r.events()
+		return len(e) > 0 && e[len(e)-1] == sentEvent{x: 120, y: 60}
+	})
+	ev := r.events()
+	// 中间的移动可能被合并，所以只检查首尾和按下期间的 mask 与终点。
+	if ev[0] != (sentEvent{x: 100, y: 50}) || ev[1] != (sentEvent{mask: 1, x: 100, y: 50}) {
+		t.Fatalf("开头事件不对：%+v", ev)
+	}
+	last := ev[len(ev)-2]
+	if last != (sentEvent{mask: 1, x: 120, y: 60}) {
+		t.Fatalf("抬起前的最后一个按下事件 %+v", last)
+	}
+	for _, e := range ev[1 : len(ev)-1] {
+		if e.mask != 1 {
+			t.Fatalf("按下期间的事件 mask 应为 1：%+v", ev)
+		}
+	}
+}
+
+func TestClickOnBlackBarIgnored(t *testing.T) {
+	tt, r := connectOK(t)
+	// 帧 100×100 在宽框里左右有黑边。
+	box := withFrame(t, tt, r, 100, 100)
+	if box.W <= box.H {
+		t.Skip("框不够宽，没有左右黑边")
+	}
+	p := ui.Point{X: box.X + 2, Y: box.Y + box.H/2}
+	tt.PressButton(p, 0, 1)
+	tt.ReleaseButton(p, 0)
+	for _, e := range r.events() {
+		if e.mask != 0 {
+			t.Fatalf("黑边点击不应发送按下：%+v", e)
+		}
+	}
+}
+
+func TestWheel(t *testing.T) {
+	tt, r := connectOK(t)
+	box := withFrame(t, tt, r, 200, 100)
+	p := box.Center()
+	tt.Wheel(p, 0, 40, false, 0) // 一格 40 DIP，向下
+	got := waitEvents(t, tt, r, 1)
+	var sc []sentEvent
+	for _, e := range got {
+		if e.scroll {
+			sc = append(sc, e)
+		}
+	}
+	if len(sc) != 1 || sc[0].dx != 0 || sc[0].dy != 40 {
+		t.Fatalf("滚轮事件 %+v，期望 dy=40, dx=0", sc)
+	}
+	if wx, wy := expect(box, p, 200, 100); sc[0].x != wx || sc[0].y != wy {
+		t.Fatalf("滚轮坐标 (%d,%d)，期望 (%d,%d)", sc[0].x, sc[0].y, wx, wy)
+	}
+}
+
+func TestPreciseWheelAccumulates(t *testing.T) {
+	tt, r := connectOK(t)
+	box := withFrame(t, tt, r, 200, 100)
+	p := box.Center()
+	count := func() (n int) {
+		for _, e := range r.events() {
+			if e.scroll {
+				n++
+			}
+		}
+		return
+	}
+	tt.Wheel(p, 0, 0.4, true, 0)
+	tt.Frame()
+	if count() != 0 {
+		t.Fatal("0.4 不应发送")
+	}
+	tt.Wheel(p, 0, 0.4, true, 0)
+	tt.Wheel(p, 0, 0.4, true, 0) // 累计 1.2，发 1，余 0.2
+	until(t, tt, "滚轮事件", func() bool { return count() >= 1 })
+	for _, e := range r.events() {
+		if e.scroll && (e.dy != 1 || e.dx != 0) {
+			t.Fatalf("滚轮 %+v，期望 dy=1", e)
+		}
+	}
+}
+
+func TestNoScrollWhenUnsupported(t *testing.T) {
+	tt, r := connectOK(t)
+	r.noScr = true
+	box := withFrame(t, tt, r, 200, 100)
+	tt.Wheel(box.Center(), 0, 1, false, 0)
+	tt.Frame()
+	for _, e := range r.events() {
+		if e.scroll {
+			t.Fatalf("不应发送滚轮：%+v", e)
+		}
+	}
+}
+
+func TestClickBeforeFirstFrameIgnored(t *testing.T) {
+	tt, r := connectOK(t)
+	box, ok := tt.Find("远程画面")
+	if !ok {
+		t.Fatal("找不到画面元素")
+	}
+	p := box.Center()
+	tt.PressButton(p, 0, 1)
+	tt.ReleaseButton(p, 0)
+	tt.Wheel(p, 0, 1, false, 0)
+	tt.Frame()
+	if e := r.events(); len(e) != 0 {
+		t.Fatalf("没有帧时不应发送：%+v", e)
+	}
 }

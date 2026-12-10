@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/internal/frames"
+	"github.com/rehtt/ard/internal/input"
 	"github.com/rehtt/ard/internal/remote"
 	"github.com/rehtt/ard/internal/session"
 )
@@ -19,6 +20,8 @@ type Remote interface {
 	ReadUpdate() (session.Update, error)
 	Framebuffer() *image.RGBA
 	ServerInit() session.ServerInit
+	SendPointer(mask uint8, x, y int) error
+	SendScroll(dx, dy, x, y int) error
 	Close() error
 }
 
@@ -43,11 +46,18 @@ type activeSession struct {
 	info   *ui.Signal[string] // 顶栏文字：名字和分辨率
 	name   string
 	closed bool
+
+	queue    *input.Queue // 鼠标事件发送队列，由独立 goroutine 发送
+	mask     uint8        // 当前按下的鼠标键（Apple 掩码）
+	fbW, fbH int          // 最近一次拿到的帧尺寸，0 表示还没有帧
+	scrollX  float32      // 滚轮的小数余数（点）
+	scrollY  float32
 }
 
 func (a *activeSession) close() {
 	if !a.closed {
 		a.closed = true
+		a.queue.Close()
 		_ = a.remote.Close()
 	}
 }
@@ -78,7 +88,14 @@ func App(dial Dialer) func() {
 			a := &activeSession{
 				remote: r,
 				bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
+				queue:  input.NewQueue(r),
 			}
+			go func() {
+				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
+				if err := a.queue.Run(); err != nil {
+					_ = r.Close()
+				}
+			}()
 			init := r.ServerInit()
 			a.name = init.Name
 			a.info = ui.NewSignal(fmt.Sprintf("%s %d×%d", a.name, init.Width, init.Height))
@@ -89,6 +106,7 @@ func App(dial Dialer) func() {
 				}
 				if f := ex.Take(); f != nil {
 					a.bitmap.Update(f)
+					a.fbW, a.fbH = f.Rect.Dx(), f.Rect.Dy()
 					a.info.Set(fmt.Sprintf("%s %d×%d", a.name, f.Rect.Dx(), f.Rect.Dy()))
 				}
 			}
@@ -181,7 +199,8 @@ func App(dial Dialer) func() {
 					if a == nil {
 						return
 					}
-					ui.Image(a.bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+					img := ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill))
+					a.bindMouse(img)
 				})
 			})
 		}, func() {
@@ -202,4 +221,86 @@ func App(dial Dialer) func() {
 			})
 		})
 	}
+}
+
+// bindMouse 把图像元素上的鼠标事件换算成帧缓冲坐标，交给发送队列。
+// 事件处理器都在主线程，只入队，不做网络 IO。元素尺寸和帧尺寸每次现取。
+func (a *activeSession) bindMouse(img ui.Element) {
+	// convert 把元素框内的点换算成帧缓冲坐标；还没有帧或会话已关闭时 ok 为假。
+	convert := func(x, y float32) (px, py int, inside, ok bool) {
+		if a.closed || a.fbW == 0 || a.fbH == 0 {
+			return 0, 0, false, false
+		}
+		b := img.LayoutBounds()
+		px, py, inside = input.Contain(x, y, b.W, b.H, a.fbW, a.fbH)
+		return px, py, inside, true
+	}
+	img.OnPointer(func(ev ui.PointerEvent) {
+		px, py, inside, ok := convert(ev.X, ev.Y)
+		if !ok {
+			return
+		}
+		switch ev.Kind {
+		case ui.PointerPress:
+			bit := buttonBit(ev.Button)
+			if bit == 0 || !inside {
+				return
+			}
+			a.queue.Pointer(a.mask, px, py) // 先移动到位置，再按下
+			a.mask |= bit
+			a.queue.Pointer(a.mask, px, py)
+		case ui.PointerMove:
+			// 拖出画面边缘时坐标被夹住，Mac 上的拖拽停在边上。
+			if a.mask != 0 {
+				a.queue.Pointer(a.mask, px, py)
+			}
+		case ui.PointerRelease:
+			bit := buttonBit(ev.Button)
+			if bit == 0 || a.mask&bit == 0 {
+				return
+			}
+			a.mask &^= bit
+			a.queue.Pointer(a.mask, px, py)
+		case ui.PointerCancel:
+			// 防止按键卡住。
+			if a.mask != 0 {
+				a.mask = 0
+				a.queue.Pointer(0, px, py)
+			}
+		}
+	})
+	img.OnPointerMove(func(x, y float32) {
+		if px, py, inside, ok := convert(x, y); ok && inside {
+			a.queue.Pointer(a.mask, px, py)
+		}
+	})
+	img.OnScroll(func(ev ui.ScrollEvent) bool {
+		px, py, _, ok := convert(ev.X, ev.Y)
+		if !ok || !a.remote.ServerInit().Accepts(0x17) {
+			return true
+		}
+		// DIP 当作点数；小数部分留到下次。
+		a.scrollX += ev.DX
+		a.scrollY += ev.DY
+		dx, dy := int(a.scrollX), int(a.scrollY)
+		a.scrollX -= float32(dx)
+		a.scrollY -= float32(dy)
+		if dx != 0 || dy != 0 {
+			a.queue.Scroll(dx, dy, px, py)
+		}
+		return true
+	})
+}
+
+// buttonBit 把 mygo 的按键编号换成 Apple 掩码位，不认识的返回 0。
+func buttonBit(button int) uint8 {
+	switch button {
+	case 0:
+		return session.ButtonLeft
+	case 1:
+		return session.ButtonRight
+	case 2:
+		return session.ButtonMiddle
+	}
+	return 0
 }
