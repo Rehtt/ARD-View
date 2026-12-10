@@ -120,13 +120,19 @@ func wrapRekey() []byte {
 // script 在进入记录层后运行。
 func startPair(t *testing.T, w, h int, flags uint32, plainMid []byte, script func(m *fakeMac)) (*Session, error) {
 	t.Helper()
+	var commands [16]byte
+	commands[3] = 0x04
+	return startPairCommands(t, w, h, flags, commands, plainMid, script)
+}
+
+// startPairCommands 与 startPair 相同，但可以指定 Mac 接受的客户端消息位图。
+func startPairCommands(t *testing.T, w, h int, flags uint32, commands [16]byte, plainMid []byte, script func(m *fakeMac)) (*Session, error) {
+	t.Helper()
 	c, s := net.Pipe()
 	deadline := time.Now().Add(5 * time.Second)
 	_ = c.SetDeadline(deadline)
 	_ = s.SetDeadline(deadline)
 	t.Cleanup(func() { _ = c.Close(); _ = s.Close() })
-	var commands [16]byte
-	commands[3] = 0x04
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

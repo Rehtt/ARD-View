@@ -92,6 +92,10 @@ type Update struct {
 	CursorPos *image.Point
 	// Cursors 是本条消息里的光标图像矩形（编码 1104）。
 	Cursors []CursorImage
+	// Pasteboard 是本条消息带来的 Mac 剪贴板文本（0x1f），没有则为 nil。
+	// 内容里没有文本时指向空串；超过上限时为 nil，同时 PasteboardTooLarge 为真。
+	Pasteboard         *string
+	PasteboardTooLarge bool
 }
 
 // Session 是已建立的屏幕共享会话。ReadUpdate 只能在一个 goroutine 里调用；
@@ -383,6 +387,8 @@ func (s *Session) ReadUpdate() (Update, error) {
 		if err := discard(s.br, int64(n)); err != nil {
 			return u, fmt.Errorf("读取 ServerCutText 正文：%w", err)
 		}
+	case 0x1f:
+		return u, s.readPasteboard(&u)
 	case 0x14:
 		command, ok, err := readMiscStatus(s.br)
 		if err != nil {
