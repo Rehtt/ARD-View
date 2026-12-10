@@ -13,28 +13,31 @@ import (
 	"sync"
 
 	"github.com/rehtt/ard/internal/auth/rsa1"
+	"github.com/rehtt/ard/internal/mvs"
 	"github.com/rehtt/ard/internal/record"
 	"github.com/rehtt/ard/internal/rfb"
 )
 
 // 来自网络的各种长度上限。
 const (
-	maxDimension   = 16384
-	maxNameField   = 64 << 10
-	maxCutText     = 1 << 20
-	maxMiscStatus  = 64 << 10
-	maxZlibBody    = 64 << 20
-	maxCursorBody  = 4 << 20
-	maxDisplayInfo = 32
-	maxDisplays    = 25
-	displayRecord  = 0x38
-	layoutHeader   = 0x14
+	maxDimension    = 16384
+	maxNameField    = 64 << 10
+	maxCutText      = 1 << 20
+	maxMiscStatus   = 64 << 10
+	maxZlibBody     = 64 << 20
+	maxAdaptiveBody = 64 << 20
+	maxCursorBody   = 4 << 20
+	maxDisplayInfo  = 32
+	maxDisplays     = 25
+	displayRecord   = 0x38
+	layoutHeader    = 0x14
 )
 
 // 矩形编码。
 const (
 	encRaw          = 0
 	encZlib         = 6
+	encAdaptive     = mvs.Encoding // 0x3f3，即 1011
 	encCursorPos    = 1100
 	encDisplayInfo  = 1101
 	encRekey        = 1103
@@ -111,10 +114,26 @@ type Session struct {
 
 	zin *zlibInput
 	zr  io.ReadCloser
+
+	// dec 仅在 Adaptive 会话里非 nil。此时 fb 始终是 dec.Image()，与解码器共享内存：
+	// Raw/zlib 矩形和 0x3f3 瓦片画在同一块帧缓冲上，"复制前一个/上方瓦片"才能读到 Raw 写入的像素。
+	// 解码、像素写入和 Framebuffer() 的像素访问都在读 goroutine 里进行，不需要额外加锁。
+	dec *mvs.Decoder
+}
+
+// Options 是建立会话的可选项，零值即现有行为（无损 zlib）。
+type Options struct {
+	// Adaptive 为真时在 SetEncodings 里把 0x3f3 放在 zlib 之前，Mac 改用有损的 Adaptive 画面。
+	Adaptive bool
 }
 
 // Connect 完成版本握手、类型 33 认证和会话建立。服务端没提供 33 时返回错误。
 func Connect(rw io.ReadWriter, username, password string) (*Session, error) {
+	return ConnectWith(rw, username, password, Options{})
+}
+
+// ConnectWith 与 Connect 相同，但可以指定会话选项。
+func ConnectWith(rw io.ReadWriter, username, password string, opts Options) (*Session, error) {
 	types, err := rfb.Handshake(rw)
 	if err != nil {
 		return nil, err
@@ -126,7 +145,7 @@ func Connect(rw io.ReadWriter, username, password string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Start(rw, result.WrapKey)
+	return StartWith(rw, result.WrapKey, opts)
 }
 
 func containsByte(list []byte, b byte) bool {
@@ -156,6 +175,11 @@ func checkDimensions(what string, w, h int) error {
 
 // Start 从 ClientInit 开始建立会话（认证已完成）。
 func Start(rw io.ReadWriter, wrapKey [16]byte) (*Session, error) {
+	return StartWith(rw, wrapKey, Options{})
+}
+
+// StartWith 与 Start 相同，但可以指定会话选项。
+func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, error) {
 	// 明文阶段和记录层共用同一个 bufio.Reader，避免已缓冲的记录数据丢失。
 	plain := bufio.NewReader(rw)
 	if _, err := rw.Write([]byte{0x81}); err != nil {
@@ -184,10 +208,15 @@ func Start(rw io.ReadWriter, wrapKey [16]byte) (*Session, error) {
 		br:   bufio.NewReader(record.NewReader(plain, key, iv)),
 		w:    record.NewWriter(rw, key, iv),
 	}
+	if opts.Adaptive {
+		s.dec = mvs.NewDecoder()
+		s.dec.Resize(int(info.Width), int(info.Height))
+		s.fb = s.dec.Image()
+	}
 	if err := s.send(buildSetPixelFormat()); err != nil {
 		return nil, fmt.Errorf("发送 SetPixelFormat：%w", err)
 	}
-	if err := s.send(buildSetEncodings()); err != nil {
+	if err := s.send(buildSetEncodings(opts.Adaptive)); err != nil {
 		return nil, fmt.Errorf("发送 SetEncodings：%w", err)
 	}
 	return s, nil
@@ -266,9 +295,14 @@ func buildSetPixelFormat() []byte {
 	}
 }
 
-func buildSetEncodings() []byte {
+func buildSetEncodings(adaptive bool) []byte {
 	encodings := []int32{encRaw, encCursorPos, encDisplayInfo, encRekey, encCursorImage, encLayout,
-		encVendorKeysym, encKeyboardSrc, encDesktopSize, encLastRect, encZlib}
+		encVendorKeysym, encKeyboardSrc, encDesktopSize, encLastRect}
+	if adaptive {
+		// Mac 取列表里第一个画面编码；zlib 仍保留作无损编码。
+		encodings = append(encodings, encAdaptive)
+	}
+	encodings = append(encodings, encZlib)
 	msg := make([]byte, 4, 4+4*len(encodings))
 	msg[0] = 2
 	binary.BigEndian.PutUint16(msg[2:], uint16(len(encodings)))
@@ -420,6 +454,11 @@ loop:
 			if err := s.readPixels(rect, u); err != nil {
 				return err
 			}
+		case encAdaptive:
+			if s.dec == nil {
+				return fmt.Errorf("未知矩形编码 %d（0x%x）", rect.encoding, uint32(rect.encoding))
+			}
+			err = s.readAdaptive(rect, u)
 		case encCursorPos:
 			u.CursorPos = &image.Point{X: rect.x, Y: rect.y}
 		case encDisplayInfo:
@@ -447,6 +486,30 @@ loop:
 	}
 	if u.Layout != nil {
 		return s.arm()
+	}
+	return nil
+}
+
+// readAdaptive 读取一个 0x3f3 矩形并交给解码器画到共享帧缓冲上。
+func (s *Session) readAdaptive(rect rectHeader, u *Update) error {
+	var b [4]byte
+	if _, err := io.ReadFull(s.br, b[:]); err != nil {
+		return fmt.Errorf("读取 Adaptive 长度：%w", noEOF(err))
+	}
+	n := binary.BigEndian.Uint32(b[:])
+	if n > maxAdaptiveBody {
+		return fmt.Errorf("0x3f3 正文长度 %d 超过上限 %d", n, maxAdaptiveBody)
+	}
+	body := make([]byte, n)
+	if _, err := io.ReadFull(s.br, body); err != nil {
+		return fmt.Errorf("读取 Adaptive 正文：%w", noEOF(err))
+	}
+	drew, err := s.dec.Decode(rect.x, rect.y, rect.w, rect.h, body)
+	if err != nil {
+		return fmt.Errorf("解码 Adaptive 矩形：%w", err)
+	}
+	if drew {
+		u.Rects = append(u.Rects, image.Rect(rect.x, rect.y, rect.x+rect.w, rect.y+rect.h))
 	}
 	return nil
 }
@@ -533,7 +596,13 @@ func (s *Session) resize(w, h int, u *Update) {
 	if s.fb.Bounds().Dx() == w && s.fb.Bounds().Dy() == h {
 		return
 	}
-	s.fb = image.NewRGBA(image.Rect(0, 0, w, h))
+	if s.dec != nil {
+		// 解码器的量化表和缓存保留，与 Mac 一致。
+		s.dec.Resize(w, h)
+		s.fb = s.dec.Image()
+	} else {
+		s.fb = image.NewRGBA(image.Rect(0, 0, w, h))
+	}
 	u.Resized = true
 }
 

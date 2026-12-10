@@ -43,8 +43,12 @@ func run() (err error) {
 		click = &image.Point{X: px, Y: py}
 		return nil
 	})
+	adaptive := flag.Bool("adaptive", false, "请求 Adaptive（0x3f3）有损画面（需要 -snapshot）")
 	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
+	if *adaptive && *snapshot == "" {
+		return errors.New("-adaptive 必须同时指定 -snapshot")
+	}
 	if click != nil && *snapshot == "" {
 		return errors.New("-click 必须同时指定 -snapshot")
 	}
@@ -96,7 +100,7 @@ func run() (err error) {
 		if err != nil {
 			return err
 		}
-		sess, err := session.Connect(conn, *user, password)
+		sess, err := session.ConnectWith(conn, *user, password, session.Options{Adaptive: *adaptive})
 		if err != nil {
 			return err
 		}

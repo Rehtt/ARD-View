@@ -42,6 +42,11 @@ func (c *Conn) RTT() (time.Duration, bool) { return tcpinfo.RTT(c.conn) }
 // Dial 连接 host:port 并完成握手、认证和会话建立。ctx 取消时关闭连接，使阻塞的读写尽快返回。
 // 错误信息不包含密码。
 func Dial(ctx context.Context, host string, port int, user, password string) (*Conn, error) {
+	return DialWith(ctx, host, port, user, password, session.Options{})
+}
+
+// DialWith 与 Dial 相同，但可以指定会话选项。
+func DialWith(ctx context.Context, host string, port int, user, password string, opts session.Options) (*Conn, error) {
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	d := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", address)
@@ -55,7 +60,7 @@ func Dial(ctx context.Context, host string, port int, user, password string) (*C
 		return nil, fmt.Errorf("设置超时：%w", err)
 	}
 	rd := &countReader{Conn: conn}
-	sess, err := session.Connect(rd, user, password)
+	sess, err := session.ConnectWith(rd, user, password, opts)
 	if err == nil {
 		err = conn.SetDeadline(time.Time{})
 	}

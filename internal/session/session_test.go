@@ -128,6 +128,12 @@ func startPair(t *testing.T, w, h int, flags uint32, plainMid []byte, script fun
 // startPairCommands 与 startPair 相同，但可以指定 Mac 接受的客户端消息位图。
 func startPairCommands(t *testing.T, w, h int, flags uint32, commands [16]byte, plainMid []byte, script func(m *fakeMac)) (*Session, error) {
 	t.Helper()
+	return startPairOpts(t, w, h, flags, commands, plainMid, Options{}, script)
+}
+
+// startPairOpts 与 startPairCommands 相同，但可以指定会话选项。
+func startPairOpts(t *testing.T, w, h int, flags uint32, commands [16]byte, plainMid []byte, opts Options, script func(m *fakeMac)) (*Session, error) {
+	t.Helper()
 	c, s := net.Pipe()
 	deadline := time.Now().Add(5 * time.Second)
 	_ = c.SetDeadline(deadline)
@@ -160,7 +166,7 @@ func startPairCommands(t *testing.T, w, h int, flags uint32, commands [16]byte, 
 		m.wr = record.NewWriter(s, testKey, testIV)
 		script(m)
 	}()
-	sess, err := Start(c, testWrapKey)
+	sess, err := StartWith(c, testWrapKey, opts)
 	if err != nil {
 		_ = c.Close()
 		_ = s.Close()
