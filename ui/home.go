@@ -36,10 +36,10 @@ type Remote interface {
 }
 
 // Dialer 建立连接并完成认证。ctx 取消时应尽快返回。
-type Dialer func(ctx context.Context, host string, port int, user, password string) (Remote, error)
+type Dialer func(ctx context.Context, host string, port int, user, password string, opts session.Options) (Remote, error)
 
-func dialReal(ctx context.Context, host string, port int, user, password string) (Remote, error) {
-	c, err := remote.Dial(ctx, host, port, user, password)
+func dialReal(ctx context.Context, host string, port int, user, password string, opts session.Options) (Remote, error) {
+	c, err := remote.DialWith(ctx, host, port, user, password, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -307,6 +307,7 @@ func App(dial Dialer) func() {
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
 		show := showStats{ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)}
+		quality := ui.NewSignal(0)        // 画质：0 无损，1 Adaptive，属于 App，断开重连后保持
 		systemKeys := ui.NewSignal(false) // 转发系统键开关，属于 App，断开重连后保持
 		var filter winhook.Filter
 		var uninstallHook func()
@@ -458,10 +459,11 @@ func App(dial Dialer) func() {
 				return
 			}
 			pw := password.Peek()
+			opts := session.Options{Adaptive: quality.Peek() == 1}
 			errText.Set("")
 			connecting.Set(true)
 			go func() {
-				r, err := dial(dialCtx, h, p, u, pw)
+				r, err := dial(dialCtx, h, p, u, pw, opts)
 				c.Post(func() {
 					if viewGone {
 						if err == nil {
@@ -525,6 +527,7 @@ func App(dial Dialer) func() {
 				ui.TextInput(port).Placeholder("端口").Label("端口")
 				ui.TextInput(user).Placeholder("用户名").Label("用户名")
 				ui.TextInput(password).Password(true).Placeholder("密码").Label("密码")
+				ui.Segmented(quality, "无损", "Adaptive").Label("画质")
 				ui.Button(func() string {
 					if connecting.Get() {
 						return "连接中…"

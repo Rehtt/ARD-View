@@ -188,6 +188,7 @@ func (f *fakeRemote) Close() error {
 type dialCall struct {
 	host, user, password string
 	port                 int
+	adaptive             bool
 }
 
 // setup 创建带假 Dialer 的测试器。dialed 收到每次拨号的参数，reply 决定返回值。
@@ -195,8 +196,8 @@ func setup(t *testing.T) (tt *ui.Tester, dialed chan dialCall, reply chan func()
 	t.Helper()
 	dialed = make(chan dialCall, 4)
 	reply = make(chan func() (Remote, error), 4)
-	dial := func(_ context.Context, host string, port int, user, password string) (Remote, error) {
-		dialed <- dialCall{host, user, password, port}
+	dial := func(_ context.Context, host string, port int, user, password string, opts session.Options) (Remote, error) {
+		dialed <- dialCall{host, user, password, port, opts.Adaptive}
 		return (<-reply)()
 	}
 	tt = ui.NewTester(App(dial), 480, 320)
@@ -281,7 +282,7 @@ func TestConnectShowsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := <-dialed
-	if got != (dialCall{"mac.local", "alice", "s3cret-pw", 5900}) {
+	if got != (dialCall{"mac.local", "alice", "s3cret-pw", 5900, false}) {
 		t.Fatalf("拨号参数 %+v", got)
 	}
 	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
@@ -1258,5 +1259,33 @@ func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
 	}
 	if !menuChecked(t, tt)["转发 Win、Alt+Tab 等"] {
 		t.Fatal("重连后开关应保持打开")
+	}
+}
+
+func TestAdaptiveQualityKeptAfterDisconnect(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	fill(t, tt)
+	if err := tt.Click("Adaptive"); err != nil {
+		t.Fatal(err)
+	}
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-dialed; !got.adaptive {
+		t.Fatalf("选 Adaptive 后应传 Adaptive，实际 %+v", got)
+	}
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "连接页", func() bool { return tt.HasExactText("连接") })
+	reply <- func() (Remote, error) { return newFakeRemote(), nil }
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-dialed; !got.adaptive {
+		t.Fatalf("断开后选择应保持，实际 %+v", got)
 	}
 }

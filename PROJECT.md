@@ -185,6 +185,10 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 - 缩放：标准模式不能改变 Mac 的分辨率，窗口缩放只做本地缩放。客户端是 1x 屏而 Mac 是 Retina 时，可以用 `SetServerScaling`（0x08）让 Mac 先缩小再编码，降低带宽。
 - 断线重连，连接配置持久化，可选把密码存入 Windows 凭据管理器。
 - Apple 静态图编码：0x3ea 和/或 0x3f3，用来降低带宽。实现后才在 SetEncodings 中声明。
+  - 已完成：只做 0x3f3（Adaptive）。解码器 `internal/mvs` 移植自 zDesk 的 `decoder.rs`（MIT，见 `internal/mvs/LICENSE-zdesk`），12 个原测试全部移植。0x3ea 省得不多，Apple 也不声明，不做。
+  - 连接页"画质"选项：无损（zlib，默认）/ Adaptive，连接前选择，会话中不切换。Adaptive 会话里 Raw/zlib 矩形和 0x3f3 瓦片共用解码器的帧缓冲；尺寸变化时保留量化表和缓存。
+  - `ardprobe -adaptive` 可抓一帧 Adaptive 画面，快照后输出收到的字节数。
+  - 真机验证（2026-12-10）：2560×1440 首帧 0.5 秒铺满，画面和颜色正常；界面里 Adaptive 使用正常。
 - 系统级快捷键（Win 键、Alt+Tab）：mygo 拦截不到这些键。若有需要，评估用 `WH_KEYBOARD_LL` 低级键盘钩子（`golang.org/x/sys/windows`）实现，做成可选开关。
   - 已完成：`internal/winhook` 低级键盘钩子，顶栏"系统键"开关，默认关闭。只拦 Win、Alt+Tab、Alt+Esc、Ctrl+Esc，并且只在本窗口在前台、画面有焦点、会话进行中时拦截；拦下的键按当前修饰键预设发给 Mac。Ctrl+Alt+Del 拦不住。
   - 真机验证（2026-12-10）：正常。
