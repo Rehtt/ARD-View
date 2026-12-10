@@ -8,7 +8,6 @@ import (
 	"image"
 	"io"
 	"net"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -298,8 +297,64 @@ func TestCursorUpdate(t *testing.T) {
 		{CacheID: 1000, Store: true, HotX: 4, HotY: 5, Width: 28, Height: 40},
 		{CacheID: 1001},
 	}
-	if !slices.Equal(update.Cursors, want) {
-		t.Fatalf("光标图像：%+v，期望 %+v", update.Cursors, want)
+	if len(update.Cursors) != len(want) {
+		t.Fatalf("光标记录数：%d，期望 %d", len(update.Cursors), len(want))
+	}
+	for index, cursor := range update.Cursors {
+		if cursor != want[index] {
+			t.Fatalf("光标记录 %d：%+v，期望 %+v（无图像）", index, cursor, want[index])
+		}
+	}
+}
+
+func flushedCursor(t *testing.T, pixels []byte) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	if _, err := writer.Write(pixels); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
+func TestCursorPixels(t *testing.T) {
+	sample := flushedCursor(t, []byte{
+		9, 27, 80, 5, 30, 60, 90, 0,
+		200, 150, 100, 1, 51, 102, 153, 255,
+		0, 255, 128, 85,
+	})
+	oversize := flushedCursor(t, make([]byte, 5*513))
+	store := func(id uint32, width, height int, compressed []byte) []byte {
+		return cat(rectHdr(1, 0, width, height, encCursorImage), u32(id), u32(uint32(len(compressed))), compressed)
+	}
+	sess, err := startPair(t, 320, 240, 0, nil, func(m *fakeMac) {
+		m.readN(m.rd, 20+4+44)
+		m.send(fbUpdate(7, store(1000, 2, 2, sample), store(1001, 2, 3, sample), store(1002, 513, 1, oversize),
+			store(1003, 1, 513, oversize), store(1004, 0, 2, sample),
+			cat(rectHdr(0, 0, 0, 0, encCursorImage), u32(1000), u32(0)), rectHdr(8, 9, 0, 0, encCursorPos)))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := mustUpdate(t, sess)
+	if len(update.Cursors) != 6 || update.CursorPos == nil || *update.CursorPos != image.Pt(8, 9) {
+		t.Fatalf("光标记录不完整：%+v", update)
+	}
+	img := update.Cursors[0].Image
+	want := []byte{0, 0, 0, 0, 90, 60, 30, 255, 50, 75, 100, 128, 51, 34, 17, 85}
+	if img == nil || img.Bounds() != image.Rect(0, 0, 2, 2) || !bytes.Equal(img.Pix, want) {
+		t.Fatalf("解码图像：%v，期望 2×2，像素 %v", img, want)
+	}
+	for _, cursor := range update.Cursors[1:5] {
+		if !cursor.Store || cursor.Image != nil {
+			t.Fatalf("长度不足或尺寸无效的 STORE：%+v", cursor)
+		}
+	}
+	if got := update.Cursors[5]; got != (CursorImage{CacheID: 1000}) {
+		t.Fatalf("SELECT：%+v", got)
 	}
 }
 

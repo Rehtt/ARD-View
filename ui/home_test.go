@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/internal/session"
 )
@@ -292,6 +294,93 @@ func withFrame(t *testing.T, tt *ui.Tester, r *fakeRemote, w, h int) ui.Rect {
 		t.Fatal("找不到画面元素")
 	}
 	return box
+}
+
+// 下一次 ReadUpdate 接到空更新时，前一次更新的主线程回调已经入队。
+func sendCursorUpdate(tt *ui.Tester, remote *fakeRemote, update session.Update) {
+	remote.updates <- update
+	remote.updates <- session.Update{}
+	tt.Frame()
+}
+
+func checkCursor(t *testing.T, tt *ui.Tester, want ui.Rect) {
+	t.Helper()
+	got, found := tt.Find("远程光标")
+	visible := want.W > 0
+	if found != visible || got != want || (tt.Cursor() == s.CursorNone) != visible {
+		t.Fatalf("远程光标：找到=%t，框=%+v，系统光标=%v；期望可见=%t，框=%+v", found, got, tt.Cursor(), visible, want)
+	}
+}
+
+func TestRemoteCursor(t *testing.T) {
+	tt, remote := connectOK(t)
+	defer func() { _ = remote.Close() }()
+	tt.Resize(400, 320)
+	box := withFrame(t, tt, remote, 200, 100)
+	if box.X != 0 || box.W != 400 || box.Y <= 0 || box.Y+box.H != 320 || box.H <= 200 {
+		t.Fatalf("画面应铺满顶栏下方且有上下黑边：%+v", box)
+	}
+	center := box.Center()
+	tt.MoveTo(center)
+	checkCursor(t, tt, ui.Rect{})
+	store := session.CursorImage{CacheID: 1000, Store: true, HotX: 2, HotY: 3, Width: 4, Height: 6, Image: image.NewRGBA(image.Rect(0, 0, 4, 6))}
+	send := func(cursors ...session.CursorImage) {
+		sendCursorUpdate(tt, remote, session.Update{Cursors: cursors})
+	}
+	send(store)
+	// 400 DIP / 200 像素 = 2；热点 (2,3) 在指针左上方 (4,6) DIP。
+	first := ui.Rect{X: center.X - 4, Y: center.Y - 6, W: 8, H: 12}
+	checkCursor(t, tt, first)
+	tt.MoveTo(ui.Point{X: center.X, Y: box.Y + 1})
+	checkCursor(t, tt, ui.Rect{})
+	tt.MoveTo(center)
+	checkCursor(t, tt, first)
+	tt.MoveTo(ui.Point{X: center.X, Y: 1})
+	checkCursor(t, tt, ui.Rect{})
+	tt.MoveTo(center)
+	second := session.CursorImage{CacheID: 1001, Store: true, Width: 3, Height: 8, Image: image.NewRGBA(image.Rect(0, 0, 3, 8))}
+	send(second)
+	checkCursor(t, tt, ui.Rect{X: center.X, Y: center.Y, W: 6, H: 16})
+	send(second, session.CursorImage{CacheID: 1000})
+	checkCursor(t, tt, first)
+	send(session.CursorImage{CacheID: 7777}, session.CursorImage{CacheID: 1000, Store: true})
+	checkCursor(t, tt, first)
+	sendCursorUpdate(tt, remote, session.Update{Layout: &session.Layout{PointsWidth: 100, PixelWidth: 200}})
+	checkCursor(t, tt, ui.Rect{X: center.X - 8, Y: center.Y - 12, W: 16, H: 24})
+	sendCursorUpdate(tt, remote, session.Update{Layout: &session.Layout{PixelWidth: 200}})
+	checkCursor(t, tt, first)
+
+	tt.PressButton(center, 0, 1)
+	to := ui.Point{X: center.X + 20, Y: center.Y + 10}
+	tt.MoveTo(to)
+	checkCursor(t, tt, ui.Rect{X: to.X - 4, Y: to.Y - 6, W: 8, H: 12})
+	tt.ReleaseButton(to, 0)
+	until(t, tt, "拖动并抬起", func() bool {
+		events := remote.events()
+		return len(events) >= 3 && events[len(events)-1] == (sentEvent{x: 110, y: 55})
+	})
+	events := remote.events()
+	if !slices.Contains(events, sentEvent{mask: 1, x: 100, y: 50}) || !slices.Contains(events, sentEvent{mask: 1, x: 110, y: 55}) || !tt.Focused("远程画面") {
+		t.Fatalf("覆盖层不应拦截画面的点击、拖动或焦点：%+v", events)
+	}
+}
+
+func TestCursorBeforeFrame(t *testing.T) {
+	tt, remote := connectOK(t)
+	defer func() { _ = remote.Close() }()
+	tt.Resize(400, 320)
+	box, ok := tt.Find("远程画面")
+	if !ok {
+		t.Fatal("找不到远程画面")
+	}
+	center := box.Center()
+	tt.MoveTo(center)
+	sendCursorUpdate(tt, remote, session.Update{Cursors: []session.CursorImage{
+		{CacheID: 1234, Store: true, Width: 4, Height: 6, Image: image.NewRGBA(image.Rect(0, 0, 4, 6))},
+	}})
+	checkCursor(t, tt, ui.Rect{})
+	withFrame(t, tt, remote, 200, 100)
+	checkCursor(t, tt, ui.Rect{X: center.X, Y: center.Y, W: 8, H: 12})
 }
 
 // waitEvents 反复运行帧，直到假 Remote 收到 n 个事件（发送在独立 goroutine）。

@@ -1,0 +1,76 @@
+package ui
+
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/rehtt/ard/internal/input"
+	"github.com/rehtt/ard/internal/session"
+)
+
+type cursorShape struct {
+	bitmap                    *ui.Bitmap
+	hotX, hotY, width, height float32
+}
+
+func (a *activeSession) updateCursor(cursors []session.CursorImage, layout *session.Layout) {
+	if a.closed {
+		return
+	}
+	if layout != nil {
+		ratio := float32(1)
+		if layout.PixelWidth != 0 && layout.PointsWidth != 0 {
+			ratio = float32(layout.PixelWidth) / float32(layout.PointsWidth)
+		}
+		a.ratio.Set(ratio)
+	}
+	for _, cursor := range cursors {
+		shape := a.cursorCache[cursor.CacheID]
+		if cursor.Store {
+			if cursor.Image == nil {
+				continue
+			}
+			if shape == nil && len(a.cursorCache) >= 256 {
+				clear(a.cursorCache)
+			}
+			shape = &cursorShape{bitmap: ui.NewBitmap(cursor.Image),
+				hotX: float32(cursor.HotX), hotY: float32(cursor.HotY),
+				width: float32(cursor.Width), height: float32(cursor.Height)}
+			a.cursorCache[cursor.CacheID] = shape
+		}
+		if shape != nil {
+			a.cursor.Set(shape)
+		}
+	}
+}
+
+func (a *activeSession) cursorOverlay() {
+	boxSize := a.img.Size()
+	geometry := ui.NewMemo(func() ui.Rect {
+		shape := a.cursor.Get()
+		if shape == nil {
+			return ui.Rect{}
+		}
+		fb, box, pointer := a.fbSize.Get(), boxSize.Get(), a.pointer.Get()
+		_, _, inside := input.Contain(pointer.X, pointer.Y, box.Width, box.Height, fb.X, fb.Y)
+		if !inside {
+			return ui.Rect{}
+		}
+		scale := min(box.Width/float32(fb.X), box.Height/float32(fb.Y))
+		k := a.ratio.Get() * scale
+		return ui.Rect{X: pointer.X - shape.hotX*k, Y: pointer.Y - shape.hotY*k, W: shape.width * k, H: shape.height * k}
+	})
+	visible := ui.NewMemo(func() bool { return geometry.Get().W > 0 })
+	a.img.Style(s.Cursor(func() s.CursorShape {
+		if visible.Get() {
+			return s.CursorNone
+		}
+		return s.CursorDefault
+	}))
+	ui.Show(visible, func() {
+		ui.Image(func() ui.ImageSource { return a.cursor.Get().bitmap }).Fit(ui.Contain).Label("远程光标").IgnoreInput(true).Style(
+			s.Position(s.Absolute),
+			s.Left(func() float32 { return geometry.Get().X }), s.Top(func() float32 { return geometry.Get().Y }),
+			s.Width(func() float32 { return geometry.Get().W }), s.Height(func() float32 { return geometry.Get().H }),
+		)
+	})
+}

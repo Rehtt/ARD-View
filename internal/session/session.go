@@ -3,6 +3,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"compress/zlib"
 	"encoding/binary"
 	"errors"
@@ -74,8 +75,9 @@ type Layout struct {
 
 type CursorImage struct {
 	CacheID                   uint32
-	Store                     bool // true：带像素，存入缓存；false：选择已缓存的形状。
-	HotX, HotY, Width, Height int  // 矩形头的 x、y、w、h。
+	Store                     bool        // true：带像素，存入缓存；false：选择已缓存的形状。
+	HotX, HotY, Width, Height int         // 热点和尺寸的单位都是点。
+	Image                     *image.RGBA // 仅成功解码的 STORE 有图像。
 }
 
 // Update 描述一条服务端消息带来的变化。
@@ -467,14 +469,45 @@ func (s *Session) readCursorImage(rect rectHeader, u *Update) error {
 	if n > maxCursorBody {
 		return fmt.Errorf("光标图像长度 %d 超过上限 %d", n, maxCursorBody)
 	}
-	if err := discard(s.br, int64(n)); err != nil {
-		return fmt.Errorf("读取光标图像正文：%w", err)
-	}
-	u.Cursors = append(u.Cursors, CursorImage{
+	cursor := CursorImage{
 		CacheID: binary.BigEndian.Uint32(b[:4]), Store: n > 0,
 		HotX: rect.x, HotY: rect.y, Width: rect.w, Height: rect.h,
-	})
+	}
+	if cursor.Store {
+		body := make([]byte, n)
+		if _, err := io.ReadFull(s.br, body); err != nil {
+			return fmt.Errorf("读取光标图像正文：%w", noEOF(err))
+		}
+		cursor.Image = decodeCursor(body, rect.w, rect.h)
+	}
+	u.Cursors = append(u.Cursors, cursor)
 	return nil
+}
+
+func decodeCursor(body []byte, width, height int) *image.RGBA {
+	if width == 0 || height == 0 || width > 512 || height > 512 {
+		return nil
+	}
+	reader, err := zlib.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = reader.Close() }()
+	pixels := width * height
+	data := make([]byte, 5*pixels)
+	// 每个形状只做了同步刷新，读足两个平面即可，不等流结束。
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return nil
+	}
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for index, alpha := range data[4*pixels:] {
+		offset := 4 * index
+		img.Pix[offset] = byte(uint16(data[offset+2]) * uint16(alpha) / 255)
+		img.Pix[offset+1] = byte(uint16(data[offset+1]) * uint16(alpha) / 255)
+		img.Pix[offset+2] = byte(uint16(data[offset]) * uint16(alpha) / 255)
+		img.Pix[offset+3] = alpha
+	}
+	return img
 }
 
 func (s *Session) skipLengthPrefixed(what string) error {

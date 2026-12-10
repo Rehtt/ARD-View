@@ -49,11 +49,16 @@ type activeSession struct {
 	name   string
 	closed bool
 
-	queue    *input.Queue // 鼠标事件发送队列，由独立 goroutine 发送
-	mask     uint8        // 当前按下的鼠标键（Apple 掩码）
-	fbW, fbH int          // 最近一次拿到的帧尺寸，0 表示还没有帧
-	scrollX  float32      // 滚轮的小数余数（点）
-	scrollY  float32
+	queue   *input.Queue            // 鼠标事件发送队列，由独立 goroutine 发送
+	mask    uint8                   // 当前按下的鼠标键（Apple 掩码）
+	fbSize  *ui.Signal[image.Point] // 最近一次拿到的帧尺寸，零值表示还没有帧
+	scrollX float32                 // 滚轮的小数余数（点）
+	scrollY float32
+
+	cursorCache map[uint32]*cursorShape
+	cursor      *ui.Signal[*cursorShape]
+	ratio       *ui.Signal[float32]
+	pointer     *ui.Signal[ui.Point] // 画面元素内的 DIP；离开时置为 (-1,-1)。
 
 	preset *ui.Signal[input.Preset] // 修饰键预设
 	// keys 是已按下的键：HID usage → 按下时发出的 keysym。抬起时用记下的 keysym，
@@ -97,11 +102,16 @@ func App(dial Dialer) func() {
 
 		start := func(r Remote) {
 			a := &activeSession{
-				remote: r,
-				bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
-				queue:  input.NewQueue(r),
-				preset: ui.NewSignal(input.PresetMac),
-				keys:   map[uint16]uint32{},
+				remote:      r,
+				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
+				queue:       input.NewQueue(r),
+				preset:      ui.NewSignal(input.PresetMac),
+				keys:        map[uint16]uint32{},
+				fbSize:      ui.NewSignal(image.Point{}),
+				cursorCache: make(map[uint32]*cursorShape),
+				cursor:      ui.NewSignal[*cursorShape](nil),
+				ratio:       ui.NewSignal(float32(1)),
+				pointer:     ui.NewSignal(ui.Point{X: -1, Y: -1}),
 			}
 			go func() {
 				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
@@ -119,7 +129,7 @@ func App(dial Dialer) func() {
 				}
 				if f := ex.Take(); f != nil {
 					a.bitmap.Update(f)
-					a.fbW, a.fbH = f.Rect.Dx(), f.Rect.Dy()
+					a.fbSize.Set(f.Rect.Size())
 					a.info.Set(fmt.Sprintf("%s %d×%d", a.name, f.Rect.Dx(), f.Rect.Dy()))
 				}
 			}
@@ -136,6 +146,9 @@ func App(dial Dialer) func() {
 							errText.Set("连接已断开：" + err.Error())
 						})
 						return
+					}
+					if len(u.Cursors) > 0 || u.Layout != nil {
+						c.Post(func() { a.updateCursor(u.Cursors, u.Layout) })
 					}
 					if len(u.Rects) > 0 || u.Resized {
 						if ex.Publish(r.Framebuffer()) {
@@ -215,12 +228,13 @@ func App(dial Dialer) func() {
 					if a == nil {
 						return
 					}
-					// 画面元素可聚焦但不是文本输入元素，本地不弹输入法；
-					// 中文输入用 Mac 自己的输入法。
-					img := ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
-					a.img = img
-					a.bindMouse(img)
-					a.bindKeyboard(img)
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						// 焦点留在画面，不弹出本地输入法。
+						a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
+						a.bindMouse(a.img)
+						a.bindKeyboard(a.img)
+						a.cursorOverlay()
+					})
 				})
 			})
 		}, func() {
@@ -248,14 +262,19 @@ func App(dial Dialer) func() {
 func (a *activeSession) bindMouse(img ui.Element) {
 	// convert 把元素框内的点换算成帧缓冲坐标；还没有帧或会话已关闭时 ok 为假。
 	convert := func(x, y float32) (px, py int, inside, ok bool) {
-		if a.closed || a.fbW == 0 || a.fbH == 0 {
+		fb := a.fbSize.Peek()
+		if a.closed || fb.X == 0 || fb.Y == 0 {
 			return 0, 0, false, false
 		}
 		b := img.LayoutBounds()
-		px, py, inside = input.Contain(x, y, b.W, b.H, a.fbW, a.fbH)
+		px, py, inside = input.Contain(x, y, b.W, b.H, fb.X, fb.Y)
 		return px, py, inside, true
 	}
 	img.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress, ui.PointerMove, ui.PointerRelease:
+			a.pointer.Set(ui.Point{X: ev.X, Y: ev.Y})
+		}
 		px, py, inside, ok := convert(ev.X, ev.Y)
 		if !ok {
 			return
@@ -290,8 +309,14 @@ func (a *activeSession) bindMouse(img ui.Element) {
 		}
 	})
 	img.OnPointerMove(func(x, y float32) {
+		a.pointer.Set(ui.Point{X: x, Y: y})
 		if px, py, inside, ok := convert(x, y); ok && inside {
 			a.queue.Pointer(a.mask, px, py)
+		}
+	})
+	img.OnHover(func(over bool) {
+		if !over {
+			a.pointer.Set(ui.Point{X: -1, Y: -1})
 		}
 	})
 	img.OnScroll(func(ev ui.ScrollEvent) bool {
@@ -354,7 +379,7 @@ func (a *activeSession) bindKeyboard(img ui.Element) {
 			return false
 		}
 		// 已知的键一律拿走，Tab、方向键、Alt 不再被 mygo 用来移动焦点或打开菜单。
-		if a.closed || a.fbW == 0 || a.fbH == 0 {
+		if a.closed || a.fbSize.Peek().X == 0 {
 			return true
 		}
 		if old, held := a.keys[usage]; held {

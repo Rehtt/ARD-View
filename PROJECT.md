@@ -163,6 +163,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 3. 键盘：键位映射、按键重复、失焦释放修饰键、中文输入。
    - 真机验证（2026-12-10）：按住重复、失焦与 Alt+Tab 后修饰键不卡、Tab 和方向键发给 Mac，都正常。
    - 问题：在 Mac 上切换不了输入法；Win 键和部分组合键被 Windows 截走（需要低级键盘钩子，原计划在第 3 阶段）。
+   - 改用"Mac 键位"预设后，Control+Space 可以切换输入法；Caps Lock 切换输入法仍不行，原因待查。
    - 用户要求第二个预设按 Mac 键盘位置映射：左 Ctrl→Control，左 Win→Option，左 Alt→Command，右 Alt→Command，右 Ctrl→Option。
 4. 远程光标（0x450 STORE/SELECT）和状态栏。
 
