@@ -166,6 +166,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
    - 改用"Mac 键位"预设后，Control+Space 可以切换输入法；Caps Lock 切换输入法仍不行，原因待查。
    - 用户要求第二个预设按 Mac 键盘位置映射：左 Ctrl→Control，左 Win→Option，左 Alt→Command，右 Alt→Command，右 Ctrl→Option。
 4. 远程光标（0x450 STORE/SELECT）和状态栏。
+   - 状态栏显示帧率、TCP 往返时间和下行网速，三项可分别隐藏。三缓冲交接只复制变化的区域（显卡仍整张上传）。
+   - 真机验证（2026-12-10）：远程光标、状态栏、只复制变化区域后的画面，都正常。**第 2 阶段验收通过。**
 
 **验收**（在 Windows 上连接 Retina Mac）：
 
