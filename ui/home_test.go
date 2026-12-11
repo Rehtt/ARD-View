@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -16,6 +17,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/rehtt/ard/internal/profiles"
 	"github.com/rehtt/ard/internal/session"
 	"github.com/rehtt/ard/internal/winhook"
 )
@@ -206,8 +208,129 @@ type dialCall struct {
 	adaptive             bool
 }
 
-// setup 创建带假 Dialer 的测试器。dialed 收到每次拨号的参数，reply 决定返回值。
-func setup(t *testing.T) (tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error)) {
+// testPW 是测试用的假密码。
+const testPW = "test-password-123"
+
+type pwCall struct{ id, pw string }
+
+// fakeStore 是内存里的 Store，记录所有调用。
+type fakeStore struct {
+	mu      sync.Mutex
+	data    profiles.Data
+	loadErr error
+	secrets map[string]string
+	pwErr   error // 非空时 Password 返回它
+	saves   []profiles.Data
+	sets    []pwCall
+	dels    []string
+}
+
+// devProfile 是预置的设备：mac.local，alice，保存了密码。
+func devProfile() profiles.Profile {
+	return profiles.Profile{ID: "dev1", Host: "mac.local", User: "alice", SavePassword: true}
+}
+
+func newFakeStore(ps ...profiles.Profile) *fakeStore {
+	st := &fakeStore{secrets: map[string]string{}}
+	st.data = profiles.Data{Version: 1, Profiles: ps, Settings: profiles.DefaultSettings()}
+	for _, p := range ps {
+		if p.SavePassword {
+			st.secrets[p.ID] = testPW
+		}
+	}
+	return st
+}
+
+func (f *fakeStore) Load() (profiles.Data, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.loadErr != nil {
+		return profiles.Data{}, f.loadErr
+	}
+	d := f.data
+	d.Profiles = slices.Clone(d.Profiles)
+	return d, nil
+}
+
+func (f *fakeStore) Save(d profiles.Data) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d.Profiles = slices.Clone(d.Profiles)
+	f.saves = append(f.saves, d)
+	return nil
+}
+
+func (f *fakeStore) Password(id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pwErr != nil {
+		return "", f.pwErr
+	}
+	pw, ok := f.secrets[id]
+	if !ok {
+		return "", ErrNoPassword
+	}
+	return pw, nil
+}
+
+func (f *fakeStore) SetPassword(id, pw string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sets = append(f.sets, pwCall{id, pw})
+	f.secrets[id] = pw
+	return nil
+}
+
+func (f *fakeStore) DeletePassword(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dels = append(f.dels, id)
+	delete(f.secrets, id)
+	return nil
+}
+
+func (f *fakeStore) saveCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.saves)
+}
+
+// last 返回最近一次 Save 收到的数据。
+func (f *fakeStore) last() (profiles.Data, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.saves) == 0 {
+		return profiles.Data{}, false
+	}
+	return f.saves[len(f.saves)-1], true
+}
+
+func (f *fakeStore) setCalls() []pwCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sets)
+}
+
+func (f *fakeStore) delCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.dels)
+}
+
+// untilSaved 等最近一次保存的数据满足 cond，返回该数据。
+func untilSaved(t *testing.T, tt *ui.Tester, st *fakeStore, what string, cond func(profiles.Data) bool) profiles.Data {
+	t.Helper()
+	var got profiles.Data
+	until(t, tt, what, func() bool {
+		d, ok := st.last()
+		got = d
+		return ok && cond(d)
+	})
+	return got
+}
+
+// setupWith 创建带假 Dialer 和给定 Store 的测试器。dialed 收到每次拨号的参数，reply 决定返回值。
+func setupWith(t *testing.T, st *fakeStore) (tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error)) {
 	t.Helper()
 	dialed = make(chan dialCall, 4)
 	reply = make(chan func() (Remote, error), 4)
@@ -215,8 +338,14 @@ func setup(t *testing.T) (tt *ui.Tester, dialed chan dialCall, reply chan func()
 		dialed <- dialCall{host, user, password, port, opts.Adaptive}
 		return (<-reply)()
 	}
-	tt = ui.NewTester(App(dial), 480, 320)
+	tt = ui.NewTester(App(dial, st), 480, 640)
 	return tt, dialed, reply
+}
+
+// setup 创建带一台预置设备（mac.local，已保存密码）的测试器。
+func setup(t *testing.T) (tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error)) {
+	t.Helper()
+	return setupWith(t, newFakeStore(devProfile()))
 }
 
 // until 反复运行帧并让出 CPU，直到 cond 为真；后台 goroutine 的回调通过 Post 在 Frame 中运行。
@@ -232,50 +361,145 @@ func until(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
 	t.Fatalf("等待超时：%s，文字：%q", what, tt.Texts())
 }
 
-func fill(t *testing.T, tt *ui.Tester) {
+// waitDial 运行帧直到收到一次拨号。
+func waitDial(t *testing.T, tt *ui.Tester, dialed chan dialCall) dialCall {
 	t.Helper()
-	for _, in := range [][2]string{{"主机", "mac.local"}, {"用户名", "alice"}, {"密码", "s3cret-pw"}} {
-		if err := tt.Focus(in[0]); err != nil {
-			t.Fatal(err)
+	for i := 0; i < 200000; i++ {
+		tt.Frame()
+		select {
+		case d := <-dialed:
+			return d
+		default:
+			runtime.Gosched()
 		}
-		tt.Type(in[1])
 	}
+	t.Fatalf("等待拨号超时，文字：%q", tt.Texts())
+	return dialCall{}
+}
+
+// doubleClick 双击标题为 title 的卡片。
+func doubleClick(t *testing.T, tt *ui.Tester, title string) {
+	t.Helper()
+	r, ok := tt.Find(title)
+	if !ok {
+		t.Fatalf("找不到卡片 %q，文字：%q", title, tt.Texts())
+	}
+	// 先单击选中，再双击；这样重新挂载后的网格也一定已经布局完。
+	tt.ClickAt(r.Center())
+	tt.ClickCount(r.Center(), 2)
+}
+
+// menuPick 右键点卡片并选菜单项。
+func menuPick(t *testing.T, tt *ui.Tester, title string, path ...string) {
+	t.Helper()
+	if err := tt.RightClick(title); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem(path...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// connectCard 双击卡片并让假 Dialer 返回新的假 Remote，等到会话视图出现。
+func connectCard(t *testing.T, tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error), title string) (*fakeRemote, dialCall) {
+	t.Helper()
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	doubleClick(t, tt, title)
+	got := waitDial(t, tt, dialed)
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	return r, got
+}
+
+func typeInto(t *testing.T, tt *ui.Tester, label, text string) {
+	t.Helper()
+	if err := tt.Focus(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(text)
 }
 
 func connectOK(t *testing.T) (*ui.Tester, *fakeRemote) {
 	t.Helper()
 	tt, dialed, reply := setup(t)
-	fill(t, tt)
-	r := newFakeRemote()
-	reply <- func() (Remote, error) { return r, nil }
-	if err := tt.Click("连接"); err != nil {
-		t.Fatal(err)
-	}
-	<-dialed
-	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 	return tt, r
 }
 
-func TestInitialShowsConnectPage(t *testing.T) {
+func TestInitialShowsDeviceList(t *testing.T) {
 	tt, _, _ := setup(t)
-	if !tt.HasExactText("连接") {
-		t.Fatalf("应显示连接按钮，实际：%q", tt.Texts())
+	if !tt.HasExactText("保存的设备") || !tt.HasExactText("mac.local") || !tt.HasExactText("alice") {
+		t.Fatalf("应显示设备卡片，实际：%q", tt.Texts())
+	}
+	if tt.HasExactText("还没有保存的设备，点 + 添加") {
+		t.Fatal("有设备时不应显示空提示")
 	}
 }
 
-func TestEmptyHostNotDialed(t *testing.T) {
-	tt, dialed, _ := setup(t)
-	if err := tt.Click("连接"); err != nil {
+func TestEmptyListShowsHint(t *testing.T) {
+	tt, _, _ := setupWith(t, newFakeStore())
+	if !tt.HasExactText("还没有保存的设备，点 + 添加") {
+		t.Fatalf("应显示空提示，实际：%q", tt.Texts())
+	}
+}
+
+// clearField 清空文本框。
+func clearField(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Focus(label); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !hasPrefix(tt, "连接失败：") {
-		t.Fatalf("应显示连接失败，实际：%q", tt.Texts())
+	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+}
+
+// 编辑对话框的校验：错误显示在对话框里，不保存、不关闭、不拨号。
+func TestEditValidation(t *testing.T) {
+	cases := []struct {
+		name  string
+		input map[string]string
+		want  string
+	}{
+		{"空主机", map[string]string{"用户名": "bob"}, "主机不能为空"},
+		{"坏端口", map[string]string{"主机": "h", "端口": "x", "用户名": "bob"}, "端口必须是 1 到 65535 的整数"},
+		{"端口越界", map[string]string{"主机": "h", "端口": "70000", "用户名": "bob"}, "端口必须是 1 到 65535 的整数"},
+		{"空用户名", map[string]string{"主机": "h"}, "用户名不能为空"},
 	}
-	select {
-	case <-dialed:
-		t.Fatal("不应拨号")
-	default:
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeStore()
+			tt, dialed, _ := setupWith(t, st)
+			if err := tt.Click("添加设备"); err != nil {
+				t.Fatal(err)
+			}
+			for label, text := range tc.input {
+				if label == "端口" {
+					clearField(t, tt, label)
+				}
+				typeInto(t, tt, label, text)
+			}
+			if err := tt.Click("保存"); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.HasExactText(tc.want) {
+				t.Fatalf("应显示 %q，实际：%q", tc.want, tt.Texts())
+			}
+			if !tt.HasExactText("取消") {
+				t.Fatal("校验失败时对话框应保持打开")
+			}
+			for i := 0; i < 200; i++ {
+				tt.Frame()
+				runtime.Gosched()
+			}
+			if st.saveCount() != 0 {
+				t.Fatal("校验失败不应保存")
+			}
+			select {
+			case <-dialed:
+				t.Fatal("不应拨号")
+			default:
+			}
+		})
 	}
 }
 
@@ -290,44 +514,81 @@ func hasPrefix(tt *ui.Tester, prefix string) bool {
 
 func TestConnectShowsSession(t *testing.T) {
 	tt, dialed, reply := setup(t)
-	fill(t, tt)
-	r := newFakeRemote()
-	reply <- func() (Remote, error) { return r, nil }
-	if err := tt.Click("连接"); err != nil {
-		t.Fatal(err)
-	}
-	got := <-dialed
-	if got != (dialCall{"mac.local", "alice", "s3cret-pw", 5900, false}) {
+	_, got := connectCard(t, tt, dialed, reply, "mac.local")
+	if got != (dialCall{"mac.local", "alice", testPW, 5900, false}) {
 		t.Fatalf("拨号参数 %+v", got)
 	}
-	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
 	if !tt.HasText("测试Mac") {
 		t.Fatalf("应显示会话视图，实际：%q", tt.Texts())
 	}
 }
 
-func TestDialError(t *testing.T) {
+func TestConnectViaContextMenu(t *testing.T) {
 	tt, dialed, reply := setup(t)
-	fill(t, tt)
-	reply <- func() (Remote, error) { return nil, errors.New("boom") }
-	if err := tt.Click("连接"); err != nil {
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	menuPick(t, tt, "mac.local", "连接")
+	if got := waitDial(t, tt, dialed); got.host != "mac.local" || got.password != testPW {
+		t.Fatalf("拨号参数 %+v", got)
+	}
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+}
+
+func TestContextMenuItems(t *testing.T) {
+	tt, _, _ := setup(t)
+	if err := tt.RightClick("mac.local"); err != nil {
 		t.Fatal(err)
 	}
-	<-dialed
-	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：boom") })
-	for _, s := range tt.Texts() {
-		if strings.Contains(s, "s3cret-pw") {
-			t.Fatalf("页面文字含密码：%q", s)
-		}
+	if got := tt.Menu(); !slices.Equal(got, []string{"连接", "-", "配置…", "复制", "删除…"}) {
+		t.Fatalf("右键菜单 = %q", got)
 	}
 }
 
-func TestReadErrorReturnsToConnectPage(t *testing.T) {
+func TestEnterConnects(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	if err := tt.Click("mac.local"); err != nil { // 选中
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	waitDial(t, tt, dialed)
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+}
+
+func TestDialError(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	reply <- func() (Remote, error) { return nil, errors.New("boom") }
+	doubleClick(t, tt, "mac.local")
+	waitDial(t, tt, dialed)
+	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：boom") })
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, testPW) {
+			t.Fatalf("页面文字含密码：%q", s)
+		}
+	}
+	if tt.HasExactText("连接中…") {
+		t.Fatal("失败后不应再显示连接中")
+	}
+}
+
+func TestConnectingShown(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	doubleClick(t, tt, "mac.local")
+	waitDial(t, tt, dialed)
+	if !tt.HasExactText("连接中…") {
+		t.Fatalf("拨号期间应显示连接中，实际：%q", tt.Texts())
+	}
+	reply <- func() (Remote, error) { return nil, errors.New("x") }
+	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：x") })
+}
+
+func TestReadErrorReturnsToDeviceList(t *testing.T) {
 	tt, r := connectOK(t)
 	r.errs <- errors.New("eof")
 	until(t, tt, "断开提示", func() bool { return hasPrefix(tt, "连接已断开：") })
-	if !tt.HasExactText("连接") {
-		t.Fatalf("应回到连接页，实际：%q", tt.Texts())
+	if !tt.HasExactText("保存的设备") || !tt.HasExactText("mac.local") {
+		t.Fatalf("应回到设备页，实际：%q", tt.Texts())
 	}
 }
 
@@ -345,7 +606,7 @@ func TestDisconnectButton(t *testing.T) {
 	if r.closes.Load() < 1 {
 		t.Fatal("Close 未被调用")
 	}
-	if !tt.HasExactText("连接") || hasPrefix(tt, "连接已断开") {
+	if !tt.HasExactText("保存的设备") || hasPrefix(tt, "连接已断开") {
 		t.Fatalf("实际：%q", tt.Texts())
 	}
 }
@@ -941,16 +1202,9 @@ func TestSessionSpeedAndToggles(t *testing.T) {
 func TestStatsTogglesSurviveReconnect(t *testing.T) {
 	tt, dialed, reply := setup(t)
 	defer tt.Close()
-	fill(t, tt)
 	connect := func() *fakeRemote {
 		t.Helper()
-		r := newFakeRemote()
-		reply <- func() (Remote, error) { return r, nil }
-		if err := tt.Click("连接"); err != nil {
-			t.Fatal(err)
-		}
-		<-dialed
-		until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+		r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 		return r
 	}
 	connect()
@@ -977,14 +1231,7 @@ func connectClip(t *testing.T, clip string) (*ui.Tester, *fakeRemote) {
 	t.Helper()
 	tt, dialed, reply := setup(t)
 	tt.SetClipboard(clip)
-	fill(t, tt)
-	r := newFakeRemote()
-	reply <- func() (Remote, error) { return r, nil }
-	if err := tt.Click("连接"); err != nil {
-		t.Fatal(err)
-	}
-	<-dialed
-	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 	return tt, r
 }
 
@@ -1247,15 +1494,8 @@ func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
 	var h hookFake
 	h.install(t, true)
 	tt, dialed, reply := setup(t)
-	fill(t, tt)
 	connect := func() *fakeRemote {
-		r := newFakeRemote()
-		reply <- func() (Remote, error) { return r, nil }
-		if err := tt.Click("连接"); err != nil {
-			t.Fatal(err)
-		}
-		<-dialed
-		until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+		r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 		withFrame(t, tt, r, 200, 100)
 		return r
 	}
@@ -1277,30 +1517,26 @@ func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
 	}
 }
 
-func TestAdaptiveQualityKeptAfterDisconnect(t *testing.T) {
+// 画质在编辑对话框里选，设备的 Adaptive 字段传给拨号；断开后再连仍然有效。
+func TestAdaptiveQualityFromProfile(t *testing.T) {
 	tt, dialed, reply := setup(t)
-	fill(t, tt)
+	menuPick(t, tt, "mac.local", "配置…")
 	if err := tt.Click("Adaptive"); err != nil {
 		t.Fatal(err)
 	}
-	r := newFakeRemote()
-	reply <- func() (Remote, error) { return r, nil }
-	if err := tt.Click("连接"); err != nil {
+	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-dialed; !got.adaptive {
+	_, got := connectCard(t, tt, dialed, reply, "mac.local")
+	if !got.adaptive {
 		t.Fatalf("选 Adaptive 后应传 Adaptive，实际 %+v", got)
 	}
-	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
 	}
-	until(t, tt, "连接页", func() bool { return tt.HasExactText("连接") })
-	reply <- func() (Remote, error) { return newFakeRemote(), nil }
-	if err := tt.Click("连接"); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-dialed; !got.adaptive {
+	until(t, tt, "设备页", func() bool { return tt.HasExactText("保存的设备") })
+	_, got = connectCard(t, tt, dialed, reply, "mac.local")
+	if !got.adaptive {
 		t.Fatalf("断开后选择应保持，实际 %+v", got)
 	}
 }
@@ -1433,16 +1669,9 @@ func TestScaleFitWindow(t *testing.T) {
 func TestScaleSelectionSurvivesReconnect(t *testing.T) {
 	tt, dialed, reply := setup(t)
 	defer tt.Close()
-	fill(t, tt)
 	connect := func() *fakeRemote {
 		t.Helper()
-		r := newFakeRemote()
-		reply <- func() (Remote, error) { return r, nil }
-		if err := tt.Click("连接"); err != nil {
-			t.Fatal(err)
-		}
-		<-dialed
-		until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+		r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 		return r
 	}
 	r := connect()
@@ -1456,5 +1685,483 @@ func TestScaleSelectionSurvivesReconnect(t *testing.T) {
 	withFrame(t, tt, r2, 1000, 800)
 	if got := waitScales(t, tt, r2, 1); !slices.Equal(got, []float64{0.5}) {
 		t.Fatalf("重连后缩放请求 = %v，期望 [0.5]", got)
+	}
+}
+
+// ---- 设备列表、对话框、存储 ----
+
+// addDevice 点 + 填表并保存。
+func addDevice(t *testing.T, tt *ui.Tester, name, host, user, pw string, savePw bool) {
+	t.Helper()
+	if err := tt.Click("添加设备"); err != nil {
+		t.Fatal(err)
+	}
+	if name != "" {
+		typeInto(t, tt, "名称", name)
+	}
+	typeInto(t, tt, "主机", host)
+	typeInto(t, tt, "用户名", user)
+	if pw != "" {
+		typeInto(t, tt, "密码", pw)
+	}
+	if savePw {
+		if err := tt.Click("保存密码"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAddDeviceSavesWithoutPassword(t *testing.T) {
+	st := newFakeStore()
+	tt, _, _ := setupWith(t, st)
+	addDevice(t, tt, "", "new.local", "bob", testPW, true)
+	if !tt.HasExactText("new.local") || tt.HasExactText("还没有保存的设备，点 + 添加") {
+		t.Fatalf("应出现卡片，实际：%q", tt.Texts())
+	}
+	d := untilSaved(t, tt, st, "保存设备", func(d profiles.Data) bool { return len(d.Profiles) == 1 })
+	p := d.Profiles[0]
+	if p.Host != "new.local" || p.User != "bob" || p.EffectivePort() != 5900 || !p.SavePassword || p.ID == "" {
+		t.Fatalf("保存的设备 %+v", p)
+	}
+	raw, _ := json.Marshal(d)
+	if strings.Contains(string(raw), testPW) {
+		t.Fatalf("配置数据含密码：%s", raw)
+	}
+	until(t, tt, "保存密码", func() bool { return len(st.setCalls()) == 1 })
+	if got := st.setCalls()[0]; got != (pwCall{p.ID, testPW}) {
+		t.Fatalf("SetPassword = %+v", got)
+	}
+}
+
+func TestAddDeviceNoSavePasswordNoSecret(t *testing.T) {
+	st := newFakeStore()
+	tt, _, _ := setupWith(t, st)
+	addDevice(t, tt, "", "new.local", "bob", testPW, false)
+	d := untilSaved(t, tt, st, "保存设备", func(d profiles.Data) bool { return len(d.Profiles) == 1 })
+	if d.Profiles[0].SavePassword {
+		t.Fatal("没勾选保存密码，SavePassword 应为假")
+	}
+	if !tt.HasExactText("无凭据") {
+		t.Fatalf("应显示无凭据，实际：%q", tt.Texts())
+	}
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if n := len(st.setCalls()); n != 0 {
+		t.Fatalf("不应保存密码，SetPassword %d 次", n)
+	}
+}
+
+func TestCardSecondLine(t *testing.T) {
+	noPw := profiles.Profile{ID: "p2", Host: "b.local", User: "carol"}
+	tt, _, _ := setupWith(t, newFakeStore(devProfile(), noPw))
+	if !tt.HasExactText("alice") {
+		t.Fatalf("有密码应显示用户名，实际：%q", tt.Texts())
+	}
+	if !tt.HasExactText("无凭据") || tt.HasExactText("carol") {
+		t.Fatalf("无密码应显示无凭据而不是用户名，实际：%q", tt.Texts())
+	}
+}
+
+func TestCardTitleUsesName(t *testing.T) {
+	p := devProfile()
+	p.Name = "办公室"
+	tt, _, _ := setupWith(t, newFakeStore(p))
+	if !tt.HasExactText("办公室") || tt.HasExactText("mac.local") {
+		t.Fatalf("卡片应以名称为标题，实际：%q", tt.Texts())
+	}
+}
+
+func TestSearchFilter(t *testing.T) {
+	other := profiles.Profile{ID: "p2", Host: "other.example", User: "carol"}
+	tt, _, _ := setupWith(t, newFakeStore(devProfile(), other))
+	if !tt.HasExactText("mac.local") || !tt.HasExactText("other.example") {
+		t.Fatalf("应有两张卡片，实际：%q", tt.Texts())
+	}
+	typeInto(t, tt, "搜索", "OTHER")
+	if tt.HasExactText("mac.local") || !tt.HasExactText("other.example") {
+		t.Fatalf("按主机过滤（不区分大小写）后只应剩 other，实际：%q", tt.Texts())
+	}
+	clearField(t, tt, "搜索")
+	typeInto(t, tt, "搜索", "alice")
+	if !tt.HasExactText("mac.local") || tt.HasExactText("other.example") {
+		t.Fatalf("按用户名过滤后只应剩 mac.local，实际：%q", tt.Texts())
+	}
+}
+
+func TestEditRename(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "配置…")
+	typeInto(t, tt, "名称", "书房")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasExactText("书房") || tt.HasExactText("mac.local") {
+		t.Fatalf("标题应变为书房，实际：%q", tt.Texts())
+	}
+	untilSaved(t, tt, st, "保存名称", func(d profiles.Data) bool { return len(d.Profiles) == 1 && d.Profiles[0].Name == "书房" })
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if n := len(st.setCalls()); n != 0 {
+		t.Fatalf("密码框留空不应调用 SetPassword，实际 %d 次", n)
+	}
+	if n := len(st.delCalls()); n != 0 {
+		t.Fatalf("不应删除密码，实际 %d 次", n)
+	}
+}
+
+func TestEditNewPasswordUpdatesSecret(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "配置…")
+	typeInto(t, tt, "密码", "other-pw")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "更新密码", func() bool { return len(st.setCalls()) == 1 })
+	if got := st.setCalls()[0]; got != (pwCall{"dev1", "other-pw"}) {
+		t.Fatalf("SetPassword = %+v", got)
+	}
+}
+
+func TestEditUncheckSavePasswordDeletesSecret(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "配置…")
+	if err := tt.Click("保存密码"); err != nil { // 取消勾选
+		t.Fatal(err)
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "删除密码", func() bool { return len(st.delCalls()) == 1 })
+	if got := st.delCalls()[0]; got != "dev1" {
+		t.Fatalf("DeletePassword(%q)", got)
+	}
+	untilSaved(t, tt, st, "SavePassword 变假", func(d profiles.Data) bool { return len(d.Profiles) == 1 && !d.Profiles[0].SavePassword })
+	if !tt.HasExactText("无凭据") {
+		t.Fatalf("应显示无凭据，实际：%q", tt.Texts())
+	}
+}
+
+func TestEditCancelKeepsProfile(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "配置…")
+	typeInto(t, tt, "名称", "改了")
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasExactText("mac.local") || tt.HasExactText("改了") {
+		t.Fatalf("取消不应改动，实际：%q", tt.Texts())
+	}
+	if st.saveCount() != 0 {
+		t.Fatal("取消不应保存")
+	}
+}
+
+func TestDuplicate(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "复制")
+	if !tt.HasExactText("mac.local 副本") {
+		t.Fatalf("应出现副本，实际：%q", tt.Texts())
+	}
+	if !tt.HasExactText("无凭据") {
+		t.Fatalf("副本应无凭据，实际：%q", tt.Texts())
+	}
+	d := untilSaved(t, tt, st, "保存副本", func(d profiles.Data) bool { return len(d.Profiles) == 2 })
+	if d.Profiles[0].ID == d.Profiles[1].ID || d.Profiles[1].SavePassword || !d.Profiles[1].LastUsed.IsZero() {
+		t.Fatalf("副本数据 %+v", d.Profiles[1])
+	}
+	if n := len(st.setCalls()); n != 0 {
+		t.Fatalf("复制不应复制密码，SetPassword %d 次", n)
+	}
+}
+
+func TestDeleteConfirm(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "删除…")
+	if !tt.HasExactText("删除 mac.local？") {
+		t.Fatalf("应弹确认框，实际：%q", tt.Texts())
+	}
+	if err := tt.Click("删除"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasExactText("alice") || !tt.HasExactText("还没有保存的设备，点 + 添加") {
+		t.Fatalf("卡片应消失，实际：%q", tt.Texts())
+	}
+	until(t, tt, "删除密码", func() bool { return len(st.delCalls()) == 1 })
+	if st.delCalls()[0] != "dev1" {
+		t.Fatalf("DeletePassword(%q)", st.delCalls()[0])
+	}
+	untilSaved(t, tt, st, "保存空列表", func(d profiles.Data) bool { return len(d.Profiles) == 0 })
+}
+
+func TestDeleteCancel(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	menuPick(t, tt, "mac.local", "删除…")
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasExactText("alice") || tt.HasText("删除 mac.local？") {
+		t.Fatalf("取消后卡片应保留且确认框关闭，实际：%q", tt.Texts())
+	}
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if n := len(st.delCalls()); n != 0 || st.saveCount() != 0 {
+		t.Fatalf("取消不应删除或保存：del %d save %d", n, st.saveCount())
+	}
+}
+
+// 没有保存密码的设备：连接时弹密码框，成功后才保存密码。
+func TestAskPasswordSaveAfterSuccess(t *testing.T) {
+	p := profiles.Profile{ID: "p2", Host: "b.local", User: "carol"}
+	st := newFakeStore(p)
+	tt, dialed, reply := setupWith(t, st)
+	doubleClick(t, tt, "b.local")
+	if !tt.HasExactText("输入密码") {
+		t.Fatalf("应弹密码框，实际：%q", tt.Texts())
+	}
+	typeInto(t, tt, "密码", "typed-pw")
+	if err := tt.Click("保存密码"); err != nil {
+		t.Fatal(err)
+	}
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitDial(t, tt, dialed); got != (dialCall{"b.local", "carol", "typed-pw", 5900, false}) {
+		t.Fatalf("拨号参数 %+v", got)
+	}
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	until(t, tt, "保存密码", func() bool { return len(st.setCalls()) == 1 })
+	if got := st.setCalls()[0]; got != (pwCall{"p2", "typed-pw"}) {
+		t.Fatalf("SetPassword = %+v", got)
+	}
+	untilSaved(t, tt, st, "SavePassword 变真", func(d profiles.Data) bool { return len(d.Profiles) == 1 && d.Profiles[0].SavePassword })
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "设备页", func() bool { return tt.HasExactText("保存的设备") })
+	if tt.HasExactText("无凭据") || !tt.HasExactText("carol") {
+		t.Fatalf("卡片不应再显示无凭据，实际：%q", tt.Texts())
+	}
+}
+
+func TestAskPasswordFailureDoesNotSave(t *testing.T) {
+	p := profiles.Profile{ID: "p2", Host: "b.local", User: "carol"}
+	st := newFakeStore(p)
+	tt, dialed, reply := setupWith(t, st)
+	doubleClick(t, tt, "b.local")
+	typeInto(t, tt, "密码", "typed-pw")
+	if err := tt.Click("保存密码"); err != nil {
+		t.Fatal(err)
+	}
+	reply <- func() (Remote, error) { return nil, errors.New("boom") }
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	waitDial(t, tt, dialed)
+	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：boom") })
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, "typed-pw") {
+			t.Fatalf("页面文字含密码：%q", s)
+		}
+	}
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if n := len(st.setCalls()); n != 0 {
+		t.Fatalf("连接失败不应保存密码，实际 %d 次", n)
+	}
+	if !tt.HasExactText("无凭据") {
+		t.Fatalf("仍应显示无凭据，实际：%q", tt.Texts())
+	}
+}
+
+func TestAskPasswordCancel(t *testing.T) {
+	p := profiles.Profile{ID: "p2", Host: "b.local", User: "carol"}
+	tt, dialed, _ := setupWith(t, newFakeStore(p))
+	doubleClick(t, tt, "b.local")
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	select {
+	case <-dialed:
+		t.Fatal("取消不应拨号")
+	default:
+	}
+	if tt.HasExactText("输入密码") {
+		t.Fatal("取消后对话框应关闭")
+	}
+}
+
+// 保存的密码取不到：弹密码框。
+func TestSavedPasswordMissingAsks(t *testing.T) {
+	for name, perr := range map[string]error{"无此密码": ErrNoPassword, "读取出错": errors.New("locked")} {
+		t.Run(name, func(t *testing.T) {
+			st := newFakeStore(devProfile())
+			st.pwErr = perr
+			tt, dialed, reply := setupWith(t, st)
+			doubleClick(t, tt, "mac.local")
+			until(t, tt, "密码框", func() bool { return tt.HasExactText("输入密码") })
+			typeInto(t, tt, "密码", "again")
+			r := newFakeRemote()
+			reply <- func() (Remote, error) { return r, nil }
+			if err := tt.Click("连接"); err != nil {
+				t.Fatal(err)
+			}
+			if got := waitDial(t, tt, dialed); got.password != "again" {
+				t.Fatalf("拨号参数 %+v", got)
+			}
+		})
+	}
+}
+
+func TestLastUsedUpdatedAndSaved(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	connectCard(t, tt, dialed, reply, "mac.local")
+	d := untilSaved(t, tt, st, "保存 LastUsed", func(d profiles.Data) bool { return len(d.Profiles) == 1 && !d.Profiles[0].LastUsed.IsZero() })
+	if time.Since(d.Profiles[0].LastUsed) > time.Minute {
+		t.Fatalf("LastUsed 不是刚刚：%v", d.Profiles[0].LastUsed)
+	}
+}
+
+func TestScaleChangeSavedToProfile(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	withFrame(t, tt, r, 1000, 800)
+	chooseScale(t, tt, "50%", nil)
+	untilSaved(t, tt, st, "保存缩放", func(d profiles.Data) bool { return len(d.Profiles) == 1 && d.Profiles[0].Scale == 2 })
+}
+
+func TestProfileScaleUsedOnConnect(t *testing.T) {
+	p := devProfile()
+	p.Scale = 2
+	tt, dialed, reply := setupWith(t, newFakeStore(p))
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	withFrame(t, tt, r, 1000, 800)
+	if got := waitScales(t, tt, r, 1); !slices.Equal(got, []float64{0.5}) {
+		t.Fatalf("缩放请求 = %v，期望 [0.5]", got)
+	}
+}
+
+func TestStatsTogglesSaved(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	connectCard(t, tt, dialed, reply, "mac.local")
+	if err := tt.Click("状态"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("延迟"); err != nil {
+		t.Fatal(err)
+	}
+	d := untilSaved(t, tt, st, "保存偏好", func(d profiles.Data) bool { return !d.Settings.ShowLatency })
+	if !d.Settings.ShowFPS || !d.Settings.ShowSpeed || d.Settings.SystemKeys {
+		t.Fatalf("偏好 %+v", d.Settings)
+	}
+}
+
+func TestSettingsInitialFromStore(t *testing.T) {
+	st := newFakeStore(devProfile())
+	st.data.Settings = profiles.Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false}
+	tt, dialed, reply := setupWith(t, st)
+	connectCard(t, tt, dialed, reply, "mac.local")
+	tt.Advance(time.Second)
+	if !tt.HasExactText("测试Mac 8×6 · 延迟 --") {
+		t.Fatalf("应只显示延迟，实际：%q", tt.Texts())
+	}
+}
+
+func TestSystemKeysToggleSavedAndRestored(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	st := newFakeStore(devProfile())
+	tt, r := func() (*ui.Tester, *fakeRemote) {
+		tt, dialed, reply := setupWith(t, st)
+		r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+		return tt, r
+	}()
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	d := untilSaved(t, tt, st, "保存系统键", func(d profiles.Data) bool { return d.Settings.SystemKeys })
+	if !d.Settings.ShowFPS {
+		t.Fatalf("偏好 %+v", d.Settings)
+	}
+	tt.Close()
+
+	// 用保存过的偏好启动新 App：启动时不装钩子，第一次进入会话时装。
+	var h2 hookFake
+	h2.install(t, true)
+	st2 := newFakeStore(devProfile())
+	last, _ := st.last()
+	st2.data.Settings = last.Settings
+	tt2, dialed2, reply2 := setupWith(t, st2)
+	if h2.installs != 0 {
+		t.Fatal("启动时不应安装钩子")
+	}
+	r2, _ := connectCard(t, tt2, dialed2, reply2, "mac.local")
+	if h2.installs != 1 {
+		t.Fatalf("进入会话后应安装钩子，实际 %d 次", h2.installs)
+	}
+	withFrame(t, tt2, r2, 200, 100)
+	if _, ok := h2.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
+		t.Fatal("恢复的偏好应让钩子生效")
+	}
+	if err := tt2.Click("系统键"); err != nil {
+		t.Fatal(err)
+	}
+	if !menuChecked(t, tt2)["转发 Win、Alt+Tab 等"] {
+		t.Fatal("开关应显示为打开")
+	}
+}
+
+func TestLoadErrorShowsMessageAndNeverSaves(t *testing.T) {
+	st := newFakeStore()
+	st.loadErr = errors.New("损坏")
+	tt, _, _ := setupWith(t, st)
+	if !tt.HasExactText("读取配置失败：损坏") {
+		t.Fatalf("应显示读取配置失败，实际：%q", tt.Texts())
+	}
+	addDevice(t, tt, "", "new.local", "bob", "", false)
+	if !tt.HasExactText("new.local") {
+		t.Fatalf("仍可添加设备，实际：%q", tt.Texts())
+	}
+	menuPick(t, tt, "new.local", "复制")
+	tt.Close() // 退出时的最后一次写出也不应发生
+	if n := st.saveCount(); n != 0 {
+		t.Fatalf("Load 失败后不应调用 Save，实际 %d 次", n)
+	}
+}
+
+// 视图销毁时把最后一次未写出的数据写出去。
+func TestCleanupFlushesLastSave(t *testing.T) {
+	st := newFakeStore()
+	tt, _, _ := setupWith(t, st)
+	addDevice(t, tt, "", "new.local", "bob", "", false)
+	tt.Close()
+	d, ok := st.last()
+	if !ok || len(d.Profiles) != 1 {
+		t.Fatalf("退出前应写出最后的数据，实际 %+v %v", d, ok)
 	}
 }

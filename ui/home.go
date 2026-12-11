@@ -6,7 +6,6 @@ import (
 	"image"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/internal/frames"
 	"github.com/rehtt/ard/internal/input"
+	"github.com/rehtt/ard/internal/profiles"
 	"github.com/rehtt/ard/internal/remote"
 	"github.com/rehtt/ard/internal/session"
 	"github.com/rehtt/ard/internal/winhook"
@@ -50,7 +50,7 @@ func dialReal(ctx context.Context, host string, port int, user, password string,
 }
 
 // Home 是应用的根视图，使用真实的网络连接。
-func Home() { App(dialReal)() }
+func Home() { App(dialReal, newFileStore())() }
 
 // activeSession 是一次已建立的会话，只在主线程上访问。
 type activeSession struct {
@@ -91,6 +91,7 @@ type activeSession struct {
 	effScale  float64                // Mac 报告的生效缩放系数，没收到过布局时为 1
 	lastReq   float64                // 上一次请求的系数，初始 1 表示不发请求
 	cancelFit func()                 // 适应窗口的防抖定时器
+	onScale   func(int)              // 用户在顶栏改缩放后回调，用来保存到设备
 }
 
 // latestSender 把值交给独立 goroutine 发送，避免主线程压缩和写网络。
@@ -124,14 +125,19 @@ func (c *latestSender[T]) run(send func(T) error) {
 			return
 		case <-c.wake:
 		}
-		c.mu.Lock()
-		p := c.pending
-		c.pending = nil
-		c.mu.Unlock()
-		if p != nil {
+		if p := c.take(); p != nil {
 			_ = send(*p)
 		}
 	}
+}
+
+// take 取走待发的值，没有时返回 nil。
+func (c *latestSender[T]) take() *T {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending
+	c.pending = nil
+	return p
 }
 
 // normClip 把 CRLF 换成 LF，仅用于比较。
@@ -324,6 +330,9 @@ func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
 		for i, ch := range scaleChoices {
 			m.Item(ch.label).Checked(sel.Peek() == i).OnClick(func() {
 				sel.Set(i)
+				if a.onScale != nil {
+					a.onScale(i)
+				}
 				a.applyScale()
 				a.img.Focus()
 			})
@@ -391,23 +400,109 @@ func (a *activeSession) bindScale() {
 	})
 }
 
-// App 返回使用 dial 建立连接的根视图。
-func App(dial Dialer) func() {
+// App 返回使用 dial 建立连接、用 store 保存设备的根视图。
+// store.Load 在这里同步调用一次（配置文件很小）；其余存储调用都在后台 goroutine。
+func App(dial Dialer, store Store) func() {
 	return func() {
 		c := ui.Current()
-		host := ui.NewSignal("")
-		port := ui.NewSignal("5900")
-		user := ui.NewSignal("")
-		password := ui.NewSignal("")
+
+		data, loadErr := store.Load()
+		if loadErr != nil {
+			data = profiles.Data{Settings: profiles.DefaultSettings()}
+		}
+		settings := data.Settings
+		list := ui.NewSignalFunc(slices.Clone(data.Profiles), nil)
+		query := ui.NewSignal("")
+		sel := ui.NewSignal("") // 网格里选中的设备 ID
+		editing := ui.NewSignal[*editForm](nil)
+		asking := ui.NewSignal[*askForm](nil)
+		deleting := ui.NewSignal("") // 等待确认删除的设备 ID
 		errText := ui.NewSignal("")
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
-		show := showStats{ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)}
-		scaleSel := ui.NewSignal(0)       // 缩放选择（scaleChoices 下标），属于 App，断开重连后保持
-		quality := ui.NewSignal(0)        // 画质：0 无损，1 Adaptive，属于 App，断开重连后保持
-		systemKeys := ui.NewSignal(false) // 转发系统键开关，属于 App，断开重连后保持
+		activeID := "" // 当前会话的设备 ID，只在主线程访问
+		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed)}
+		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
+		systemKeys := ui.NewSignal(false)
+		wantKeys := settings.SystemKeys // 偏好为开：第一次进入会话时在主线程安装钩子
 		var filter winhook.Filter
 		var uninstallHook func()
+
+		// 后台写盘：只保留最新的一份，退出前把最后一份写出去。读取失败时整次运行都不写，
+		// 避免覆盖用户的坏文件。
+		saver := newLatestSender[profiles.Data]()
+		saverDone := make(chan struct{})
+		go func() {
+			defer close(saverDone)
+			for {
+				select {
+				case <-saver.done:
+					if d := saver.take(); d != nil {
+						_ = store.Save(*d)
+					}
+					return
+				case <-saver.wake:
+				}
+				if d := saver.take(); d != nil {
+					_ = store.Save(*d)
+				}
+			}
+		}()
+		persist := func() {
+			if loadErr != nil {
+				return
+			}
+			saver.put(profiles.Data{Version: 1, Profiles: slices.Clone(list.Peek()), Settings: settings})
+		}
+		// 机密操作量小，各起一个 goroutine；错误忽略，密码不进任何错误信息。
+		setSecret := func(id, pw string) { go func() { _ = store.SetPassword(id, pw) }() }
+		delSecret := func(id string) { go func() { _ = store.DeletePassword(id) }() }
+		update := func(id string, fn func(*profiles.Profile)) {
+			next := slices.Clone(list.Peek())
+			for i := range next {
+				if next[i].ID == id {
+					fn(&next[i])
+					list.Set(next)
+					persist()
+					return
+				}
+			}
+		}
+		find := func(id string) (profiles.Profile, bool) {
+			for _, p := range list.Peek() {
+				if p.ID == id {
+					return p, true
+				}
+			}
+			return profiles.Profile{}, false
+		}
+		shown := ui.NewMemoFunc(func() []profiles.Profile {
+			q := strings.ToLower(strings.TrimSpace(query.Get()))
+			all := list.Get()
+			if q == "" {
+				return all
+			}
+			var out []profiles.Profile
+			for _, p := range all {
+				if matchProfile(p, q) {
+					out = append(out, p)
+				}
+			}
+			return out
+		}, slices.Equal)
+
+		// 统计项显示开关变化时保存（首次运行是初始值，不保存）。
+		firstShow := true
+		ui.Effect(func() {
+			st := profiles.Settings{ShowFPS: show.fps.Get(), ShowLatency: show.latency.Get(), ShowSpeed: show.speed.Get()}
+			if firstShow {
+				firstShow = false
+				return
+			}
+			st.SystemKeys = settings.SystemKeys
+			settings = st
+			persist()
+		})
 
 		dialCtx, cancelDial := context.WithCancel(context.Background())
 		viewGone := false
@@ -446,6 +541,14 @@ func App(dial Dialer) func() {
 			}
 			systemKeys.Set(on)
 		}
+		// userSetKeys 是顶栏开关的处理：切换后保存偏好。
+		userSetKeys := func(on bool) {
+			setSystemKeys(on)
+			if systemKeys.Peek() == on && settings.SystemKeys != on {
+				settings.SystemKeys = on
+				persist()
+			}
+		}
 		ui.OnCleanup(func() {
 			viewGone = true
 			if uninstallHook != nil {
@@ -455,6 +558,11 @@ func App(dial Dialer) func() {
 			cancelDial()
 			if a := current.Peek(); a != nil {
 				a.close()
+			}
+			close(saver.done)
+			select { // 等最后一次写盘完成，最多 2 秒
+			case <-saverDone:
+			case <-time.After(2 * time.Second):
 			}
 		})
 
@@ -476,6 +584,15 @@ func App(dial Dialer) func() {
 				cursor:      ui.NewSignal[*cursorShape](nil),
 				ratio:       ui.NewSignal(float32(1)),
 				pointer:     ui.NewSignal(ui.Point{X: -1, Y: -1}),
+				onScale: func(i int) {
+					if id := activeID; id != "" {
+						update(id, func(p *profiles.Profile) { p.Scale = i })
+					}
+				},
+			}
+			if wantKeys {
+				wantKeys = false
+				setSystemKeys(true)
 			}
 			go func() {
 				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
@@ -546,30 +663,13 @@ func App(dial Dialer) func() {
 			current.Set(a)
 		}
 
-		connect := func() {
-			if connecting.Peek() {
-				return
-			}
-			h := strings.TrimSpace(host.Peek())
-			u := strings.TrimSpace(user.Peek())
-			p, perr := strconv.Atoi(strings.TrimSpace(port.Peek()))
-			switch {
-			case h == "":
-				errText.Set("连接失败：主机不能为空")
-				return
-			case perr != nil || p < 1 || p > 65535:
-				errText.Set("连接失败：端口必须是 1 到 65535 的整数")
-				return
-			case u == "":
-				errText.Set("连接失败：用户名不能为空")
-				return
-			}
-			pw := password.Peek()
-			opts := session.Options{Adaptive: quality.Peek() == 1}
+		// dialProfile 用 pw 拨号。saveAfter 为真时，连接成功后才保存密码。
+		dialProfile := func(p profiles.Profile, pw string, saveAfter bool) {
+			opts := session.Options{Adaptive: p.Adaptive}
 			errText.Set("")
 			connecting.Set(true)
 			go func() {
-				r, err := dial(dialCtx, h, p, u, pw, opts)
+				r, err := dial(dialCtx, p.Host, p.EffectivePort(), p.User, pw, opts)
 				c.Post(func() {
 					if viewGone {
 						if err == nil {
@@ -582,7 +682,47 @@ func App(dial Dialer) func() {
 						errText.Set("连接失败：" + err.Error())
 						return
 					}
+					activeID = p.ID
+					scaleSel.Set(p.Scale)
+					if saveAfter {
+						setSecret(p.ID, pw)
+					}
+					now := time.Now()
+					update(p.ID, func(q *profiles.Profile) {
+						q.LastUsed = now
+						if saveAfter {
+							q.SavePassword = true
+						}
+					})
 					start(r)
+				})
+			}()
+		}
+
+		// connectProfile 连接设备：有保存的密码就在后台取，取不到再询问。
+		connectProfile := func(id string) {
+			p, ok := find(id)
+			if !ok || connecting.Peek() || current.Peek() != nil {
+				return
+			}
+			if !p.SavePassword {
+				asking.Set(newAskForm(p))
+				return
+			}
+			errText.Set("")
+			connecting.Set(true)
+			go func() {
+				pw, err := store.Password(id)
+				c.Post(func() {
+					if viewGone {
+						return
+					}
+					connecting.Set(false)
+					if err != nil {
+						asking.Set(newAskForm(p))
+						return
+					}
+					dialProfile(p, pw, false)
 				})
 			}()
 		}
@@ -593,6 +733,68 @@ func App(dial Dialer) func() {
 				current.Set(nil)
 				errText.Set("")
 			}
+		}
+
+		openEdit := func(id string) {
+			if p, ok := find(id); ok {
+				editing.Set(newEditForm(p, false))
+			}
+		}
+		duplicate := func(id string) {
+			p, ok := find(id)
+			if !ok {
+				return
+			}
+			p.ID, p.Name, p.SavePassword, p.LastUsed = profiles.NewID(), p.Title()+" 副本", false, time.Time{}
+			list.Set(append(slices.Clone(list.Peek()), p))
+			persist()
+		}
+		saveEdit := func(f *editForm) {
+			p, msg := f.validate()
+			if msg != "" {
+				f.err.Set(msg)
+				return
+			}
+			pw := f.pw.Peek()
+			if f.save.Peek() {
+				p.SavePassword = f.orig.SavePassword
+				if pw != "" {
+					setSecret(p.ID, pw)
+					p.SavePassword = true
+				}
+			} else {
+				p.SavePassword = false
+				if f.orig.SavePassword {
+					delSecret(p.ID)
+				}
+			}
+			next := slices.Clone(list.Peek())
+			if f.isNew {
+				next = append(next, p)
+			} else if i := slices.IndexFunc(next, func(q profiles.Profile) bool { return q.ID == p.ID }); i >= 0 {
+				next[i] = p
+			} else {
+				next = append(next, p)
+			}
+			list.Set(next)
+			persist()
+			editing.Set(nil)
+		}
+		deleteProfile := func(id string) {
+			next := slices.DeleteFunc(slices.Clone(list.Peek()), func(p profiles.Profile) bool { return p.ID == id })
+			list.Set(next)
+			if sel.Peek() == id {
+				sel.Set("")
+			}
+			delSecret(id)
+			persist()
+			deleting.Set("")
+		}
+		actions := cardActions{
+			connect:   connectProfile,
+			edit:      openEdit,
+			duplicate: duplicate,
+			remove:    func(id string) { deleting.Set(id) },
 		}
 
 		ui.Show(func() bool { return current.Get() != nil }, func() {
@@ -608,7 +810,7 @@ func App(dial Dialer) func() {
 					if a := current.Peek(); a != nil {
 						a.scaleMenuButton(scaleSel)
 						a.statsMenuButton(show)
-						a.systemKeysMenuButton(systemKeys, setSystemKeys)
+						a.systemKeysMenuButton(systemKeys, userSetKeys)
 						a.presetButton()
 					}
 					ui.Button("断开").OnClick(disconnect)
@@ -630,20 +832,51 @@ func App(dial Dialer) func() {
 				})
 			})
 		}, func() {
-			ui.Column().Style(s.Gap(8), s.Padding(16)).Children(func() {
-				ui.TextInput(host).Placeholder("主机").Label("主机")
-				ui.TextInput(port).Placeholder("端口").Label("端口")
-				ui.TextInput(user).Placeholder("用户名").Label("用户名")
-				ui.TextInput(password).Password(true).Placeholder("密码").Label("密码")
-				ui.Segmented(quality, "无损", "Adaptive").Label("画质")
-				ui.Button(func() string {
-					if connecting.Get() {
-						return "连接中…"
-					}
-					return "连接"
-				}).Disabled(connecting.Get).OnClick(connect)
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Padding(16)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Spacer()
+					ui.Button("+").Label("添加设备").OnClick(func() {
+						editing.Set(newEditForm(profiles.Profile{ID: profiles.NewID()}, true))
+					})
+					ui.SearchField(query).Placeholder("搜索").Label("搜索").Style(s.Width(200))
+				})
+				ui.Text("保存的设备").Style(s.FontWeight(s.Bold))
+				if loadErr != nil {
+					ui.Text("读取配置失败：" + loadErr.Error()).Style(s.TextColor(s.Palette.Danger))
+				}
+				ui.Show(func() bool { return connecting.Get() }, func() {
+					ui.Text("连接中…")
+				})
 				ui.Show(func() bool { return errText.Get() != "" }, func() {
 					ui.Text(errText).Style(s.TextColor(s.Palette.Danger))
+				})
+				ui.Show(func() bool { return len(list.Get()) == 0 }, func() {
+					ui.Text("还没有保存的设备，点 + 添加")
+				}, func() {
+					ui.GridView(shown, func(p profiles.Profile) string { return p.ID }, func(p profiles.Profile, r ui.ListRow) {
+						deviceCard(p, r, actions)
+					}).CellSize(200, 120).Select(sel).OnActivate(func(p profiles.Profile) { connectProfile(p.ID) }).
+						ItemLabel(func(p profiles.Profile) string { return p.Title() }).
+						Label("保存的设备").Style(s.Grow(1), s.Gap(12))
+				})
+
+				ui.DialogFor(editing, func(f *editForm, panel ui.Element) {
+					editDialog(f, panel, func() { saveEdit(f) }, func() { editing.Set(nil) })
+				})
+				ui.DialogFor(asking, func(f *askForm, panel ui.Element) {
+					askDialog(f, panel, func() {
+						asking.Set(nil)
+						dialProfile(f.p, f.pw.Peek(), f.save.Peek())
+					}, func() { asking.Set(nil) })
+				})
+				ui.DialogFor(deleting, func(id string, panel ui.Element) {
+					p, _ := find(id)
+					panel.Label("删除设备").Style(s.Width(340), s.Gap(8))
+					ui.Text("删除 " + p.Title() + "？")
+					ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+						ui.Button("取消").OnClick(func() { deleting.Set("") })
+						ui.PrimaryButton("删除").OnClick(func() { deleteProfile(id) })
+					})
 				})
 			})
 		})
