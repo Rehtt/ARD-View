@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,6 +90,8 @@ type hpLeg struct {
 	firstPT      uint8
 	firstSSRC    atomic.Uint64
 	firstElapsed time.Duration
+	// 视频腿的 PLI 请求：丢包后由接收 goroutine 置位，发送 goroutine 取走。
+	wantKey atomic.Bool
 }
 
 func newLeg(name string, port uint16, remoteIP netip.Addr, recvKey, sendKey [46]byte, ssrc uint32) (*hpLeg, error) {
@@ -111,7 +114,7 @@ func newLeg(name string, port uint16, remoteIP netip.Addr, recvKey, sendKey [46]
 }
 
 // receive 读 UDP 直到 socket 关闭。video 腿用 onRTP 回调通知认证成功的 RTP 包。
-func (l *hpLeg) receive(offerAt *atomic.Int64, onRTP func(total uint64)) {
+func (l *hpLeg) receive(offerAt *atomic.Int64, onRTP func(total uint64), onPacket func(hpmedia.RTPHeader, []byte)) {
 	buf := make([]byte, 64<<10)
 	for {
 		n, from, err := l.conn.ReadFromUDPAddrPort(buf)
@@ -138,7 +141,7 @@ func (l *hpLeg) receive(offerAt *atomic.Int64, onRTP func(total uint64)) {
 			}
 			continue
 		}
-		h, _, err := l.recv.RTP(data)
+		h, payload, err := l.recv.RTP(data)
 		switch {
 		case errors.Is(err, hpmedia.ErrStale):
 			l.stale.Add(1)
@@ -156,11 +159,14 @@ func (l *hpLeg) receive(offerAt *atomic.Int64, onRTP func(total uint64)) {
 			if onRTP != nil {
 				onRTP(total)
 			}
+			if onPacket != nil {
+				onPacket(h, payload)
+			}
 		}
 	}
 }
 
-// sendLoop 从发出 offer 起每秒发一个接收者报告；视频腿在首个 RTP 认证前每 500 ms 发 PLI。
+// sendLoop 从发出 offer 起每秒发一个接收者报告；视频腿在首个 RTP 认证前，或被要求关键帧时，最多每 500 ms 发 PLI。
 func sendLoop(ctx context.Context, legs []*hpLeg, video *hpLeg) {
 	report := time.NewTicker(time.Second)
 	pli := time.NewTicker(500 * time.Millisecond)
@@ -184,7 +190,7 @@ func sendLoop(ctx context.Context, legs []*hpLeg, video *hpLeg) {
 		case <-report.C:
 			send()
 		case <-pli.C:
-			if video.rtpOK.Load() == 0 {
+			if video.rtpOK.Load() == 0 || video.wantKey.Swap(false) {
 				var media uint32
 				if v := video.firstSSRC.Load(); v != 0 {
 					media = uint32(v)
@@ -206,7 +212,21 @@ type hpOptions struct {
 	codec    hpmedia.Codec
 	wait     time.Duration
 	remoteIP netip.Addr
-	passRTP  uint64 // 视频 RTP 认证成功多少个就提前结束
+	passRTP  uint64 // 视频 RTP 认证成功多少个就提前结束；开了 dumpPath 时不用
+	dumpPath string // 非空时把 H.264 码流写成 Annex B 文件（只支持 h264）
+	dumpMax  int    // 写满多少帧提前结束
+}
+
+// lockedWriter 让多个 goroutine 安全共用一个输出。
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // hpVerdict 按计数判断结果；ok 为真表示通过，否则 reason 说明哪一环没到。
@@ -228,13 +248,32 @@ func hpVerdict(flow *hpFlow, videoRTPOK, videoDatagrams uint64) (ok bool, reason
 }
 
 // runHP 完成一次高性能协商探测，总时长不超过 opts.wait。
-func runHP(io_ hpIO, opts hpOptions, out io.Writer) error {
+func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
+	out = &lockedWriter{w: out}
 	offers, err := hpmedia.NewOffers(opts.codec, 1, rand.Reader)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opts.wait)
 	defer cancel()
+	var offerAt atomic.Int64
+	var dump *h264Dump
+	if opts.dumpPath != "" {
+		if opts.codec != hpmedia.H264 {
+			return errors.New("-hp-dump 只支持 h264")
+		}
+		f, createErr := os.Create(opts.dumpPath)
+		if createErr != nil {
+			return fmt.Errorf("创建 %s：%w", opts.dumpPath, createErr)
+		}
+		defer func() {
+			if cerr := f.Close(); cerr != nil && err == nil {
+				err = fmt.Errorf("关闭 %s：%w", opts.dumpPath, cerr)
+			}
+		}()
+		dump = &h264Dump{w: f, out: out, depack: hpmedia.NewH264Depacketizer(), limit: opts.dumpMax,
+			offerAt: &offerAt, wantKey: new(atomic.Bool), done: cancel}
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -246,7 +285,6 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) error {
 	flow := &hpFlow{}
 	var legs []*hpLeg
 	var audio, video *hpLeg
-	var offerAt atomic.Int64
 	var loopErr error
 	for ctx.Err() == nil {
 		u, err := io_.read()
@@ -288,14 +326,18 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) error {
 			go func() {
 				defer wg.Done()
 				var onRTP func(uint64)
-				if l == video {
+				var onPacket func(hpmedia.RTPHeader, []byte)
+				if l == video && dump != nil {
+					dump.wantKey = &l.wantKey
+					onPacket = dump.packet
+				} else if l == video {
 					onRTP = func(total uint64) {
 						if total >= opts.passRTP {
 							cancel()
 						}
 					}
 				}
-				l.receive(&offerAt, onRTP)
+				l.receive(&offerAt, onRTP, onPacket)
 			}()
 		}
 		offerAt.Store(time.Now().UnixNano())
@@ -330,7 +372,16 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) error {
 		_, _ = fmt.Fprintf(out, "首个视频 RTP：PT %d，SSRC %08x，距 offer %v\n",
 			video.firstPT, uint32(video.firstSSRC.Load()), video.firstElapsed.Round(time.Millisecond))
 	}
+	if dump != nil {
+		_, _ = fmt.Fprintf(out, "H.264：完整帧 %d，丢包 %d，写入 %d 字节 到 %s\n", dump.frames, dump.lost, dump.written, opts.dumpPath)
+		if dump.writeErr != nil {
+			return fmt.Errorf("写 %s：%w", opts.dumpPath, dump.writeErr)
+		}
+	}
 	ok, reason := hpVerdict(flow, rtpOK, datagrams)
+	if ok && dump != nil && dump.frames == 0 {
+		ok, reason = false, "有视频包但没拼出完整帧"
+	}
 	if !ok {
 		return errors.New(reason)
 	}

@@ -49,6 +49,8 @@ func run() (err error) {
 	hp := flag.Bool("hp", false, "协商高性能模式并探测 UDP+SRTP 视频包是否通过认证（需要 -user，与 -snapshot 互斥）")
 	hpCodec := flag.String("hp-codec", "h264", "-hp 的视频编码：hevc 或 h264")
 	hpWait := flag.Duration("hp-wait", 20*time.Second, "-hp 的总时长上限")
+	hpDump := flag.String("hp-dump", "", "把 H.264 视频码流写成 Annex B 文件（需要 -hp，只支持 -hp-codec h264）")
+	hpFrames := flag.Int("hp-frames", 60, "-hp-dump 写满多少帧就结束")
 	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
 	if *adaptive && *snapshot == "" {
@@ -62,6 +64,9 @@ func run() (err error) {
 	}
 	if *hp && *hpWait <= 0 {
 		return errors.New("-hp-wait 必须大于零")
+	}
+	if err := checkDump(*hp, *hpDump, *hpCodec, *hpFrames); err != nil {
+		return err
 	}
 	if *host == "" {
 		return errors.New("必须指定 -host")
@@ -107,7 +112,7 @@ func run() (err error) {
 		return fmt.Errorf("设置握手超时：%w", err)
 	}
 	if *hp {
-		return probeHP(conn, *user, *hpCodec, *hpWait)
+		return probeHP(conn, *user, *hpCodec, *hpWait, *hpDump, *hpFrames)
 	}
 	if *snapshot != "" {
 		password, err := readPassword()
@@ -363,7 +368,7 @@ func readPassword() (string, error) {
 }
 
 // probeHP 登录后协商高性能模式，探测视频包能否通过 SRTP 认证。
-func probeHP(conn net.Conn, user, codecName string, wait time.Duration) error {
+func probeHP(conn net.Conn, user, codecName string, wait time.Duration, dumpPath string, dumpMax int) error {
 	var codec hpmedia.Codec
 	switch codecName {
 	case "h264":
@@ -393,5 +398,5 @@ func probeHP(conn net.Conn, user, codecName string, wait time.Duration) error {
 		read:       sess.ReadUpdate,
 		sendConfig: sess.SendMediaConfiguration,
 		interrupt:  func() { _ = conn.SetDeadline(time.Now()) },
-	}, hpOptions{codec: codec, wait: wait, remoteIP: remote, passRTP: 30}, os.Stdout)
+	}, hpOptions{codec: codec, wait: wait, remoteIP: remote, passRTP: 30, dumpPath: dumpPath, dumpMax: dumpMax}, os.Stdout)
 }

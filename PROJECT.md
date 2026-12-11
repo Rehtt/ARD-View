@@ -273,7 +273,14 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
     - 虚拟显示器布局 3840×2160。message 1 公告的端口是 5900/5901。Mac 接受了 offer。
     - 首个视频 RTP 在发出 offer 后 219 ms 到达，PT 123。
     - 视频 31 个包、音频 5 个包全部通过 SRTP 认证，0 失败。
-  - 下一步：H.264 拆包（FU-A、单 NAL、类型 18 的 avcC 参数集），把码流写成 Annex B 文件，用 FFmpeg 命令行解出第一帧。
+  - 第 3 步（cdeef9d）：H.264 单 tile 拆包。处理 FU-A、STAP-A、单 NAL，以及类型 18 里 avcC 带的参数集。SPS 改写成 `max_num_reorder_frames = 0`。丢包后丢弃到下一个 IDR 并发 PLI。`ardprobe -hp-dump` 把收到的帧写成 Annex B 文件。
+  - **第 3 步真机验收通过（2026-12-11）**：dump 出的码流用 FFmpeg 命令行能解开，第一帧和最后一帧的画面都正常。
+  - 第 4 步的解码器：用户选定 FFmpeg **LGPL 共享库**（DLL 放在 ard.exe 旁边），不用 Windows Media Foundation。原因是以后的 HEVC 4:4:4 也走这条路。绑定代码放在 `internal/` 之外，因为 `internal/` 不能依赖 mygo。启动时检查 FFmpeg 的大版本，用 `sws_scale` 转 RGBA，色彩范围和矩阵要明确指定。
+  - 第 4 步拆分：
+    - 4a：FFmpeg 绑定，离线用 dump 文件解出 png，和 FFmpeg 命令行的结果比对。
+    - 4b：接进 UI，解码放在单独的 goroutine，落后时丢帧。
+    - 4c：协商出第一个应答后发 dynamic 0x1d 降分辨率，默认 3840×2160 太大。
+    - 另外要查 RTCP 计数为 0 的原因，并确认两条腿都有保活，否则 Mac 约 48 s 后断流。
 
 ## 5. 风险
 

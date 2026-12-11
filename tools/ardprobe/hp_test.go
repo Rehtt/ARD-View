@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,4 +171,59 @@ func freeUDPPort(t *testing.T) uint16 {
 	}
 	defer func() { _ = c.Close() }()
 	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
+}
+
+// dump 写出的字节等于各帧 AnnexB 的拼接；丢包计数并请求关键帧；写满后停止。
+func TestH264DumpWritesAnnexB(t *testing.T) {
+	var file, out strings.Builder
+	var offerAt atomic.Int64
+	var want []byte
+	var doneCalls int
+	d := &h264Dump{w: &file, out: &out, depack: hpmedia.NewH264Depacketizer(), limit: 2,
+		offerAt: &offerAt, wantKey: new(atomic.Bool), done: func() { doneCalls++ }}
+	hdr := func(seq uint16, ts uint32) hpmedia.RTPHeader {
+		return hpmedia.RTPHeader{PayloadType: 123, Marker: true, Sequence: seq, Timestamp: ts, SSRC: 1}
+	}
+	idr := []byte{0x25, 0xb8, 0x00, 0x40}
+	p := []byte{0x21, 0xe0, 0x08}
+	d.packet(hdr(1, 0), idr)
+	want = append(want, hpmedia.AnnexB(hpmedia.AccessUnit{idr})...)
+	d.packet(hdr(3, 10), p) // 序号 2 丢了
+	if d.lost != 1 || !d.wantKey.Load() {
+		t.Fatalf("应记丢包并请求关键帧：%d", d.lost)
+	}
+	d.packet(hdr(4, 20), idr)
+	want = append(want, hpmedia.AnnexB(hpmedia.AccessUnit{idr})...)
+	d.packet(hdr(5, 30), idr) // 已写满，忽略
+	if file.String() != string(want) || d.frames != 2 || d.written != int64(len(want)) || doneCalls != 1 {
+		t.Fatalf("写出不符：frames=%d written=%d done=%d", d.frames, d.written, doneCalls)
+	}
+	if !strings.Contains(out.String(), "首帧") {
+		t.Fatalf("缺首帧提示：%q", out.String())
+	}
+}
+
+func TestCheckDump(t *testing.T) {
+	if checkDump(true, "", "hevc", 60) != nil {
+		t.Error("没开 -hp-dump 不应报错")
+	}
+	if checkDump(true, "a.h264", "hevc", 60) == nil {
+		t.Error("hevc 应报错")
+	}
+	if checkDump(false, "a.h264", "h264", 60) == nil {
+		t.Error("缺 -hp 应报错")
+	}
+	if checkDump(true, "a.h264", "h264", 0) == nil {
+		t.Error("帧数为零应报错")
+	}
+	if checkDump(true, "a.h264", "h264", 60) != nil {
+		t.Error("合法组合不应报错")
+	}
+}
+
+func TestRunHPDumpRejectsHEVC(t *testing.T) {
+	err := runHP(hpIO{}, hpOptions{codec: hpmedia.HEVC, wait: time.Second, dumpPath: t.TempDir() + "/x.h264", dumpMax: 1}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "h264") {
+		t.Fatalf("期望报错：%v", err)
+	}
 }
