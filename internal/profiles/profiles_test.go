@@ -27,11 +27,11 @@ func TestRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "dir", "p.json")
 	in := Data{
 		Profiles: []Profile{
-			{ID: "a", Name: "Mac", Host: "mac.local", Port: 9002, User: "u", SavePassword: true, Adaptive: true, Scale: 3,
+			{ID: "a", Name: "Mac", Host: "mac.local", Port: 9002, User: "u", SavePassword: true, Adaptive: true, Scale: 3, HPResolution: 4,
 				LastUsed: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 			{ID: "b", Host: "10.0.0.1"},
 		},
-		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, ShowDuration: false, ShowMemory: true, SystemKeys: true},
+		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, ShowDuration: false, ShowMemory: true, SystemKeys: true, ShowDebug: true},
 	}
 	if err := Save(path, in); err != nil {
 		t.Fatal(err)
@@ -112,8 +112,8 @@ func TestNormalize(t *testing.T) {
 	 {"id":"2","host":""},
 	 {"id":"","host":"c"},
 	 {"id":"1","host":"dup"},
-	 {"id":"3","host":"d","port":-1,"scale":-1},
-	 {"id":"4","host":"e","port":65535,"scale":3}]}`
+	 {"id":"3","host":"d","port":-1,"scale":-1,"hpResolution":-2},
+	 {"id":"4","host":"e","port":65535,"scale":3,"hpResolution":5}]}`
 	if err := os.WriteFile(path, []byte(js), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestNormalize(t *testing.T) {
 	want := []Profile{
 		{ID: "1", Host: "a"},
 		{ID: "3", Host: "d"},
-		{ID: "4", Host: "e", Port: 65535, Scale: 3},
+		{ID: "4", Host: "e", Port: 65535, Scale: 3, HPResolution: 5},
 	}
 	if len(d.Profiles) != len(want) {
 		t.Fatalf("profiles = %+v", d.Profiles)
@@ -150,6 +150,9 @@ func TestJSONKeys(t *testing.T) {
 	d, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d.Settings.ShowDebug {
+		t.Fatal("ShowDebug 缺省应为 false")
 	}
 	p := d.Profiles[0]
 	if p.ID != "x" || p.Name != "N" || p.Host != "h" || p.Port != 5901 || p.User != "u" ||

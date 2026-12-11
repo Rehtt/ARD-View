@@ -287,6 +287,8 @@ type activeSession struct {
 
 	resizer    *latestSender[image.Point] // 高性能会话的分辨率请求待发槽；非高性能会话或 remote 不支持时为 nil
 	lastResize image.Point                // 上一次放进 resizer 的尺寸，只在主线程读写
+	hpResSel   ui.Reader[int]             // 高性能分辨率选择（hpResChoices 下标），属于 App
+	onHPRes    func(int)                  // 用户在顶栏改分辨率后回调，用来保存到设备
 
 	displays    []session.Display            // 最近一次布局里可选的显示器（镜像组只留第一块）
 	displayN    *ui.Signal[int]              // len(displays)，供顶栏决定是否显示按钮
@@ -449,7 +451,7 @@ func (a *activeSession) close() {
 type statsText struct{ fps, latency, speed, duration, memory string }
 
 // showStats 是顶栏统计项的显示开关，属于 App，断开重连后保持。
-type showStats struct{ fps, latency, speed, duration, memory *ui.Signal[bool] }
+type showStats struct{ fps, latency, speed, duration, memory, debug *ui.Signal[bool] }
 
 // headerText 拼出顶栏文字：隐藏的项连同前面的分隔符一起省略。
 func headerText(info string, st statsText, show showStats) string {
@@ -580,6 +582,9 @@ func (a *activeSession) statsMenuButton(show showStats) {
 		toggle("网速", show.speed)
 		toggle("时长", show.duration)
 		toggle("内存", show.memory)
+		if a.hp {
+			toggle("调试信息", show.debug) // 控制高性能会话顶栏下面的诊断行
+		}
 	})
 }
 
@@ -654,6 +659,61 @@ func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
 	})
 }
 
+// 高性能分辨率选项：第一项跟随窗口，其余为固定分辨率。下标保存在设备的 HPResolution 里。
+var hpResChoices = []struct {
+	label string
+	size  image.Point
+}{
+	{"跟随窗口", image.Point{}},
+	{"3840×2160", image.Pt(3840, 2160)},
+	{"2560×1440", image.Pt(2560, 1440)},
+	{"1920×1080", image.Pt(1920, 1080)},
+	{"1600×900", image.Pt(1600, 900)},
+	{"1280×720", image.Pt(1280, 720)},
+}
+
+// hpResIndex 把保存的下标限制在选项范围内，越界归 0（跟随窗口）。
+func hpResIndex(i int) int {
+	if i < 0 || i >= len(hpResChoices) {
+		return 0
+	}
+	return i
+}
+
+// hpResMenuButton 是高性能会话顶栏的分辨率菜单，当前选中的项打勾。
+func (a *activeSession) hpResMenuButton(sel *ui.Signal[int]) {
+	ui.MenuButton("分辨率", func(m *ui.Menu) {
+		for i, ch := range hpResChoices {
+			m.Item(ch.label).Checked(sel.Peek() == i).OnClick(func() {
+				sel.Set(i)
+				if a.onHPRes != nil {
+					a.onHPRes(i)
+				}
+				a.applyHPRes()
+				a.img.Focus()
+			})
+		}
+	})
+}
+
+// applyHPRes 按当前选择立即请求分辨率：跟随窗口时按元素尺寸计算，否则请求固定尺寸。只在主线程调用。
+func (a *activeSession) applyHPRes() {
+	if a.closed || a.resizer == nil {
+		return
+	}
+	sel := hpResIndex(a.hpResSel.Peek())
+	if sel == 0 {
+		a.fitHP()
+		return
+	}
+	target := hpResChoices[sel].size
+	if target == a.lastResize {
+		return
+	}
+	a.lastResize = target
+	a.resizer.put(target)
+}
+
 // requestScale 请求系数 f，与上一次请求相同则不发。只在主线程调用。
 func (a *activeSession) requestScale(f float64) {
 	// 高性能会话里缩放的行为未验证（留给 4c），不发请求。
@@ -713,8 +773,11 @@ func hpTarget(w, h, dpi float64) image.Point {
 // fitHP 按画面元素尺寸请求 Mac 输出同样大小的分辨率。1x：像素=点（乘窗口 DPI 比例后取像素）；
 // 2x（HiDPI）留待以后。目标向下对齐到 8 的倍数，并限制在 640×480 到 3840×2160。
 func (a *activeSession) fitHP() {
+	if a.closed || a.resizer == nil || a.boxSize == nil { // boxSize 在画面元素创建（bindScale）后才有
+		return
+	}
 	box := a.boxSize.Peek()
-	if a.closed || a.resizer == nil || box.Width <= 0 || box.Height <= 0 {
+	if box.Width <= 0 || box.Height <= 0 {
 		return
 	}
 	dpi := 1.0
@@ -744,6 +807,9 @@ func (a *activeSession) bindScale() {
 			}
 			if a.cancelFit != nil {
 				a.cancelFit()
+			}
+			if hpResIndex(a.hpResSel.Peek()) != 0 {
+				return // 固定分辨率：窗口尺寸变化不再请求
 			}
 			a.cancelFit = c.After(hpResizeDebounce, a.fitHP)
 			return
@@ -779,8 +845,9 @@ func App(dial Dialer, store Store) func() {
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
 		activeID := "" // 当前会话的设备 ID，只在主线程访问
-		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory)}
+		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory), ui.NewSignal(settings.ShowDebug)}
 		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
+		hpResSel := ui.NewSignal(0) // 高性能分辨率选择（hpResChoices 下标），连接时取自设备
 		systemKeys := ui.NewSignal(false)
 		wantKeys := settings.SystemKeys // 偏好为开：第一次进入会话时在主线程安装钩子
 		var filter winhook.Filter
@@ -853,7 +920,7 @@ func App(dial Dialer, store Store) func() {
 		firstShow := true
 		ui.Effect(func() {
 			st := profiles.Settings{ShowFPS: show.fps.Get(), ShowLatency: show.latency.Get(), ShowSpeed: show.speed.Get(),
-				ShowDuration: show.duration.Get(), ShowMemory: show.memory.Get()}
+				ShowDuration: show.duration.Get(), ShowMemory: show.memory.Get(), ShowDebug: show.debug.Get()}
 			if firstShow {
 				firstShow = false
 				return
@@ -968,6 +1035,7 @@ func App(dial Dialer, store Store) func() {
 				displayN:    ui.NewSignal(0),
 				curDisplay:  ui.NewSignal(uint32(0)),
 				scaleSel:    scaleSel,
+				hpResSel:    hpResSel,
 				effScale:    1,
 				lastReq:     1,
 				preset:      ui.NewSignal(input.PresetMac),
@@ -980,6 +1048,11 @@ func App(dial Dialer, store Store) func() {
 				onScale: func(i int) {
 					if id := activeID; id != "" {
 						update(id, func(p *profiles.Profile) { p.Scale = i })
+					}
+				},
+				onHPRes: func(i int) {
+					if id := activeID; id != "" {
+						update(id, func(p *profiles.Profile) { p.HPResolution = i })
 					}
 				},
 			}
@@ -998,6 +1071,7 @@ func App(dial Dialer, store Store) func() {
 			if rs, ok := r.(hpResizer); ok && hp {
 				a.resizer = newLatestSender[image.Point]()
 				go a.resizer.run(func(p image.Point) error { return rs.ResizeDisplay(p.X, p.Y) })
+				a.applyHPRes() // 固定分辨率在首个应答时就生效；跟随窗口时元素尺寸未到，自然跳过
 			}
 			go a.displayer.run(func(d displayChoice) error { return r.SetDisplay(d.all, d.id) })
 			init := r.ServerInit()
@@ -1144,6 +1218,7 @@ func App(dial Dialer, store Store) func() {
 					}
 					activeID = p.ID
 					scaleSel.Set(p.Scale)
+					hpResSel.Set(hpResIndex(p.HPResolution))
 					if saveAfter {
 						setSecret(p.ID, pw)
 					}
@@ -1268,7 +1343,9 @@ func App(dial Dialer, store Store) func() {
 					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
 					ui.Spacer()
 					if a := current.Peek(); a != nil {
-						if !a.hp { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
+						if a.hp {
+							a.hpResMenuButton(hpResSel)
+						} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
 							ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
 							a.scaleMenuButton(scaleSel)
 						}
@@ -1279,7 +1356,7 @@ func App(dial Dialer, store Store) func() {
 					ui.Button("断开").OnClick(disconnect)
 				})
 				// 高性能会话的诊断行，放在顶栏下面，不遮挡画面。
-				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && a.diag.Get() != "" }, func() {
+				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && show.debug.Get() && a.diag.Get() != "" }, func() {
 					ui.Text(func() string {
 						if a := current.Get(); a != nil && a.hp {
 							return a.diag.Get()

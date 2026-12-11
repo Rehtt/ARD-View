@@ -33,9 +33,11 @@ type Profile struct {
 	SavePassword bool   `json:"savePassword"` // 密码是否存进了凭据管理器；本包不存密码
 	Adaptive     bool   `json:"adaptive"`     // 画质：Adaptive
 	// HighPerformance 画质：高性能（UDP 媒体流 + H.264）；与 Adaptive 互斥，同时为真时界面按高性能处理。
-	HighPerformance bool      `json:"highPerformance"`
-	Scale           int       `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
-	LastUsed        time.Time `json:"lastUsed,omitzero"`
+	HighPerformance bool `json:"highPerformance"`
+	Scale           int  `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
+	// HPResolution 高性能会话的分辨率选项下标：0 跟随窗口，其余见 ui 的选项表；上限由 ui 校验，本包只拒绝负数。
+	HPResolution int       `json:"hpResolution"`
+	LastUsed     time.Time `json:"lastUsed,omitzero"`
 }
 
 // Settings 是全局偏好。
@@ -46,6 +48,7 @@ type Settings struct {
 	ShowDuration bool `json:"showDuration"`
 	ShowMemory   bool `json:"showMemory"`
 	SystemKeys   bool `json:"systemKeys"`
+	ShowDebug    bool `json:"showDebug"` // 高性能会话显示诊断行，默认隐藏
 }
 
 // DefaultSettings 返回默认偏好：五项统计都显示，系统键关闭。
@@ -142,6 +145,9 @@ func normalize(in []Profile) []Profile {
 		}
 		if p.Scale < 0 || p.Scale > 3 {
 			p.Scale = 0
+		}
+		if p.HPResolution < 0 {
+			p.HPResolution = 0
 		}
 		out = append(out, p)
 	}

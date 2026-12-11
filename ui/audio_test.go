@@ -133,6 +133,7 @@ func TestAudioLossAndSSRCChange(t *testing.T) {
 	if len(decs) != 2 || decs[0].closed.Load() != 1 || decs[1].closed.Load() != 0 {
 		t.Fatalf("解码器应重建一次并关闭旧的：%d 个", len(decs))
 	}
+	toggleDebug(t, tt)
 	until(t, tt, "诊断行", func() bool { return tt.HasText("声音 4/0/1 缓冲 10ms") })
 }
 
@@ -157,6 +158,7 @@ func TestAudioOpenFailureDrains(t *testing.T) {
 			return false
 		}
 	})
+	toggleDebug(t, tt)
 	until(t, tt, "音频错误文字", func() bool { return tt.HasText("音频错误：缺少 avcodec-62.dll") })
 	if !tt.HasExactText("断开") {
 		t.Fatal("会话应仍在")
@@ -172,6 +174,7 @@ func TestAudioPlayerFailureClosesDecoder(t *testing.T) {
 	tt, r := connectAudio(t)
 	defer tt.Close()
 	r.audio <- unit(1, 1)
+	toggleDebug(t, tt)
 	until(t, tt, "音频错误文字", func() bool { return tt.HasText("音频错误：没有声卡") })
 	until(t, tt, "解码器关闭", func() bool {
 		d := e.decoders()

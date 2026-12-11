@@ -121,15 +121,23 @@ func connectHP(t *testing.T, dec *fakeDecoder) (*ui.Tester, *hpRemote, dialCall)
 // connectHPStats 在拨号前为假 remote 设好统计，避免默认统计里的数据报数触发“已收到数据”。
 func connectHPStats(t *testing.T, dec *fakeDecoder, st *hpstream.Stats) (*ui.Tester, *hpRemote, dialCall) {
 	t.Helper()
+	tt, r, got, _ := connectHPWith(t, dec, st, hpProfile())
+	return tt, r, got
+}
+
+// connectHPWith 用指定设备建立高性能会话，同时返回假 store。
+func connectHPWith(t *testing.T, dec *fakeDecoder, st *hpstream.Stats, p profiles.Profile) (*ui.Tester, *hpRemote, dialCall, *fakeStore) {
+	t.Helper()
 	useDecoder(t, dec, nil)
-	tt, dialed, reply := setupWith(t, newFakeStore(hpProfile()))
+	store := newFakeStore(p)
+	tt, dialed, reply := setupWith(t, store)
 	r := newHPRemote()
 	r.stats.Store(st)
 	reply <- func() (Remote, error) { return r, nil }
 	doubleClick(t, tt, "mac.local")
 	got := waitDial(t, tt, dialed)
 	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
-	return tt, r, got
+	return tt, r, got, store
 }
 
 func TestHPFrameUpdatesPicture(t *testing.T) {
@@ -165,10 +173,22 @@ func TestHPIgnoresFramebufferUpdates(t *testing.T) {
 	}
 }
 
+// toggleDebug 点“状态”菜单里的“调试信息”。
+func toggleDebug(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("状态"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("调试信息"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHPDiagnosticLine(t *testing.T) {
 	dec := &fakeDecoder{w: 64, h: 48, errAt: map[int]bool{1: true}}
 	tt, r, _ := connectHP(t, dec)
 	defer tt.Close()
+	toggleDebug(t, tt)
 	r.video <- hpmedia.AccessUnit{{0x41, 0}}
 	r.video <- hpmedia.AccessUnit{{0x65, 1}}
 	until(t, tt, "诊断行", func() bool {
@@ -425,6 +445,7 @@ func TestHPDiagnosticLineResize(t *testing.T) {
 	st := &hpstream.Stats{Stage: "已应答", LayoutW: 1920, LayoutH: 1080, Resizes: 2, Offers: 2, Answers: 3}
 	tt, _, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, st)
 	defer tt.Close()
+	toggleDebug(t, tt)
 	until(t, tt, "诊断行", func() bool {
 		return tt.HasText("HP：已应答 · 布局 1920×1080 · 调整 2 次 · offer 2/应答 3 · 视频包")
 	})
@@ -546,4 +567,145 @@ func TestHPMouseLetterbox(t *testing.T) {
 			t.Fatalf("letterbox 不应发按下：%+v", e)
 		}
 	}
+}
+
+// 选项下标：固定分辨率在 hpResChoices 里的位置。
+func hpResIdx(t *testing.T, label string) int {
+	t.Helper()
+	for i, ch := range hpResChoices {
+		if ch.label == label {
+			return i
+		}
+	}
+	t.Fatalf("没有分辨率选项 %q", label)
+	return 0
+}
+
+func chooseHPRes(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click("分辨率"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem(label); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 设备保存了固定分辨率：连接后首个请求就是它，窗口尺寸变化不再请求。
+func TestHPFixedResolutionFromProfile(t *testing.T) {
+	old := windowDPIScale
+	windowDPIScale = func() float64 { return 1 }
+	defer func() { windowDPIScale = old }()
+	p := hpProfile()
+	p.HPResolution = hpResIdx(t, "1920×1080")
+	tt, r, _, _ := connectHPWith(t, &fakeDecoder{w: 64, h: 48}, nil, p)
+	defer tt.Close()
+	until(t, tt, "首次请求", func() bool { return len(r.resizeCalls()) >= 1 })
+	if got := r.resizeCalls()[0]; got != image.Pt(1920, 1080) {
+		t.Fatalf("首次请求 %v", got)
+	}
+	tt.Resize(900, 600)
+	tt.Advance(2 * time.Second)
+	tt.Resize(1200, 760)
+	tt.Advance(2 * time.Second)
+	time.Sleep(50 * time.Millisecond)
+	if calls := r.resizeCalls(); len(calls) != 1 {
+		t.Fatalf("固定分辨率不应随窗口请求：%v", calls)
+	}
+}
+
+// 会话中改选分辨率：立即请求并保存；回到跟随窗口立即按元素尺寸请求；重复选择不重复请求。
+func TestHPResolutionMenu(t *testing.T) {
+	old := windowDPIScale
+	windowDPIScale = func() float64 { return 1 }
+	defer func() { windowDPIScale = old }()
+	tt, r, _, store := connectHPWith(t, &fakeDecoder{w: 64, h: 48}, nil, hpProfile())
+	defer tt.Close()
+	tt.Resize(900, 600)
+	tt.Advance(time.Second)
+	until(t, tt, "首次请求", func() bool { return len(r.resizeCalls()) >= 1 })
+	base := len(r.resizeCalls())
+
+	chooseHPRes(t, tt, "1280×720")
+	until(t, tt, "固定分辨率请求", func() bool { return len(r.resizeCalls()) == base+1 })
+	if got := r.resizeCalls()[base]; got != image.Pt(1280, 720) {
+		t.Fatalf("请求 %v", got)
+	}
+	until(t, tt, "已保存", func() bool {
+		d, ok := store.last()
+		return ok && len(d.Profiles) == 1 && d.Profiles[0].HPResolution == hpResIdx(t, "1280×720")
+	})
+	// 重复选择同一项：不再请求。
+	chooseHPRes(t, tt, "1280×720")
+	time.Sleep(50 * time.Millisecond)
+	if n := len(r.resizeCalls()); n != base+1 {
+		t.Fatalf("重复选择不应再请求：%v", r.resizeCalls())
+	}
+	// 固定分辨率下窗口尺寸变化不请求。
+	tt.Resize(1100, 800)
+	tt.Advance(2 * time.Second)
+	time.Sleep(50 * time.Millisecond)
+	if n := len(r.resizeCalls()); n != base+1 {
+		t.Fatalf("固定分辨率不应随窗口请求：%v", r.resizeCalls())
+	}
+	// 回到跟随窗口：立即按元素尺寸请求。
+	box, ok := tt.Find("远程画面")
+	if !ok {
+		t.Fatal("找不到画面元素")
+	}
+	chooseHPRes(t, tt, "跟随窗口")
+	until(t, tt, "跟随窗口请求", func() bool { return len(r.resizeCalls()) == base+2 })
+	if got, want := r.resizeCalls()[base+1], hpTarget(float64(box.W), float64(box.H), 1); got != want {
+		t.Fatalf("请求 %v，期望 %v", got, want)
+	}
+}
+
+// 分辨率菜单只在高性能会话出现，缩放菜单只在标准会话出现。
+func TestHPResolutionMenuVisibility(t *testing.T) {
+	tt, _, _ := connectHP(t, &fakeDecoder{w: 64, h: 48})
+	defer tt.Close()
+	if _, ok := tt.Find("分辨率"); !ok {
+		t.Fatal("高性能会话应有分辨率菜单")
+	}
+	if _, ok := tt.Find("缩放"); ok {
+		t.Fatal("高性能会话不应有缩放菜单")
+	}
+	tt2, _ := connectOK(t)
+	defer tt2.Close()
+	if _, ok := tt2.Find("分辨率"); ok {
+		t.Fatal("标准会话不应有分辨率菜单")
+	}
+}
+
+// 调试信息默认隐藏；打开后显示并保存；无 UDP 提示不受开关影响。
+func TestHPDebugToggle(t *testing.T) {
+	st := &hpstream.Stats{Stage: "已发出", Offered: true}
+	tt, r, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, st)
+	defer tt.Close()
+	_ = r
+	advanceSeconds(tt, 12)
+	if tt.HasText("HP：") {
+		t.Fatalf("默认不应显示诊断行：%q", tt.Texts())
+	}
+	if !tt.HasText(noUDPHintText) {
+		t.Fatalf("关闭调试信息时仍应显示无 UDP 提示：%q", tt.Texts())
+	}
+	toggleDebug(t, tt)
+	until(t, tt, "诊断行", func() bool { return tt.HasText("HP：") })
+	if !tt.HasText(noUDPHintText) {
+		t.Fatal("无 UDP 提示应保留")
+	}
+	toggleDebug(t, tt)
+	until(t, tt, "诊断行隐藏", func() bool { return !tt.HasText("HP：") })
+}
+
+// 调试信息开关保存到设置。
+func TestHPDebugSaved(t *testing.T) {
+	tt, _, _, store := connectHPWith(t, &fakeDecoder{w: 64, h: 48}, nil, hpProfile())
+	defer tt.Close()
+	toggleDebug(t, tt)
+	until(t, tt, "已保存", func() bool {
+		d, ok := store.last()
+		return ok && d.Settings.ShowDebug
+	})
 }
