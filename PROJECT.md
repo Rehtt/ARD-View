@@ -13,7 +13,7 @@
 
 ### 不在首版范围
 
-- 音频：整个项目都不做，包括第 4 阶段（已确认）。
+- 音频：标准模式不做。~~包括第 4 阶段~~：2026-12-11 用户改为高性能模式要做音频（见第 4 阶段的 FFmpeg 自编译待办）。
 - 高性能模式（UDP/SRTP、HEVC 4:4:4 视频），放到第 4 阶段单独评估。
 - Apple Remote Desktop App 的管理功能（3283 端口：推送文件、远程执行命令、生成报告）。
 - 文件传输、多会话并行、macOS/Linux 客户端。
@@ -211,7 +211,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 1. 在目标 Windows 硬件上运行 iShareScreen，测量 HEVC 4:4:4 的硬解是否可用，以及延迟和帧率。
 2. 如果可行：Go 实现 0x1c MediaStreamOptions、SRTP（AES-256-CM + HMAC-SHA1-80，确认 `pion/srtp` 是否支持，不支持就自己实现）、Apple 版 RFC 7798 解包，以及四条条带合并到同一个解码器。解码器通过 mygo `ffi` 绑定 FFmpeg（D3D11VA）。解出的 4:4:4 帧先转成 RGBA，再走 `Bitmap.Update`。
-3. 不做音频，也不引入 libfdk-aac。0x1c 里的 audio 段是必填的，留空会被 Mac 拒绝（error type 2）。收到的 PT 101 音频包直接丢弃。~~在 field 4 填低码率让 Mac 不发音频~~：已被 zDesk 实测推翻（见下方评估）。
+3. ~~不做音频~~（2026-12-11 改为要做，见下方 FFmpeg 自编译待办）。不引入 libfdk-aac（非自由许可）。0x1c 里的 audio 段是必填的，留空会被 Mac 拒绝（error type 2）。收到的 PT 101 音频包直接丢弃。~~在 field 4 填低码率让 Mac 不发音频~~：已被 zDesk 实测推翻（见下方评估）。
 
 **前提**：被控端是 Apple Silicon 且系统为 macOS 14 及以上；UDP 5900/5901 可达。高性能模式不能走 SSH 隧道。
 
@@ -281,6 +281,20 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
     - 4b：接进 UI，解码放在单独的 goroutine，落后时丢帧。
     - 4c：协商出第一个应答后发 dynamic 0x1d 降分辨率，默认 3840×2160 太大。
     - 另外要查 RTCP 计数为 0 的原因，并确认两条腿都有保活，否则 Mac 约 48 s 后断流。
+  - **RTCP 与保活真机验证通过（2026-12-11，75 s 长探测）**：
+    - 之前计数为 0，是因为探测收满 30 个视频包就结束了，只跑了约 0.3 s，赶不上 Mac 每秒一个的发送者报告。代码没有问题。
+    - 两条腿各收到 72 个 SRTCP SR，全部通过认证。音频 RTP 7270 个，约每秒 97 个，流一直持续到 75 s，越过了 48 s 的超时。说明我们每秒一个的 RR 足够保活。
+    - 视频：首帧 3840×2160，`avc1.640034`，IDR 约 169 KB。75 s 内拼出 293 帧，丢包 26 次。每次丢包都要丢到下一个 IDR，而 Mac 对单 tile 的关键帧请求最少间隔 1 s。4K 的 IDR 包多，更容易丢。4c 降分辨率后要再看丢包次数，必要时做 ReferenceAck + refresh 恢复，不用每次都等 IDR。
+  - 4a 临时用 BtbN 的 FFmpeg n8.1.4 lgpl-shared 构建（avutil-60、swresample-6、swscale-9、avcodec-62），四个 DLL 共约 110 MB，其中 avcodec 占 93 MB。
+  - **待办：自编译 FFmpeg（等 4b 真机跑通后再做）。** 用户要求包含音频、HEVC 和硬件解码。
+    - 源码固定在 8.1，保持主版本和结构体布局不变，绑定代码不用改。
+    - 用 mingw-w64 交叉编译，`--disable-everything` 后只开需要的组件：
+      - 视频：h264、hevc 的 decoder 和 parser，以及 `d3d11va` 和 `h264_d3d11va`、`hevc_d3d11va` 两个 hwaccel。UHD 630 上 4:2:0 能硬解，4:4:4 仍走软解。
+      - 音频：aac decoder，Mac 发 AAC-ELD。要先确认 FFmpeg 原生 aac 解码器能解 Mac 的 ELD 流，特别是带 LD-SBR 时；解不了再另想办法，不用 libfdk-aac。
+      - 库：avcodec、avutil、swscale，加上用于重采样的 swresample。不要 avformat、avdevice、avfilter、programs、network 和 autodetect。
+    - 不开 `--enable-gpl`、`--enable-version3`，许可证保持 LGPL 2.1+。分发时附许可证文本、源码获取方式和 configure 参数。
+    - 工具链和源码由用户安装和下载，或者用户明确让 Claude 去做。
+    - 音频的播放（WASAPI 等）、音画同步，以及 Mac 本机在流期间静音这些问题，到时一起设计。
 
 ## 5. 风险
 
