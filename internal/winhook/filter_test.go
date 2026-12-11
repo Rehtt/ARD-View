@@ -89,9 +89,33 @@ func TestFilterInjected(t *testing.T) {
 
 func TestFilterOtherKeys(t *testing.T) {
 	var f Filter
-	for _, vk := range []uint32{0x41, 0x52, 0x2E, 0x20} {
+	for _, vk := range []uint32{0x41, 0x52, 0x2E} {
 		if u, ok := f.Handle(Event{VK: vk, Down: true, Alt: true, Ctl: true}); ok || u != 0 {
 			t.Fatalf("vk %#x 不应拦截", vk)
 		}
+	}
+}
+
+func TestFilterAltSpace(t *testing.T) {
+	var f Filter
+	for _, ev := range []Event{{VK: 0x20, Down: true}, {VK: 0x20, Down: true, Ctl: true}} {
+		if u, ok := f.Handle(ev); ok || u != 0 {
+			t.Fatalf("%+v 不应拦截", ev)
+		}
+	}
+	if _, ok := f.Handle(Event{VK: 0x20, Down: true, Alt: true, Injected: true}); ok {
+		t.Fatal("注入的 Alt+Space 不应拦截")
+	}
+	u, ok := f.Handle(Event{VK: 0x20, Down: true, Alt: true})
+	if !ok || u != 0x2C {
+		t.Fatalf("Alt+Space：%#x %v", u, ok)
+	}
+	// 先松 Alt 再松 Space，Space 抬起仍被拦，之后表清空。
+	u, ok = f.Handle(Event{VK: 0x20})
+	if !ok || u != 0x2C {
+		t.Fatalf("Space 抬起：%#x %v", u, ok)
+	}
+	if f.Pending(0x20) {
+		t.Fatal("表应清空")
 	}
 }

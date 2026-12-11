@@ -2433,3 +2433,106 @@ func TestDurationMemoryToggles(t *testing.T) {
 		t.Fatalf("实际：%q", tt2.Texts())
 	}
 }
+
+// presetKeysSetup 连接并返回测试器和存储，用于预设与系统键联动的测试。
+func presetKeysSetup(t *testing.T) (*ui.Tester, *fakeStore) {
+	t.Helper()
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	withFrame(t, tt, r, 200, 100)
+	return tt, st
+}
+
+func clickPreset(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keysChecked 打开"系统键"菜单读取勾选状态，再按 Escape 收起菜单。
+func keysChecked(t *testing.T, tt *ui.Tester) bool {
+	t.Helper()
+	if err := tt.Click("系统键"); err != nil {
+		t.Fatal(err)
+	}
+	on := menuChecked(t, tt)["转发 Win、Alt+Tab 等"]
+	tt.Key(0, ui.KeyEscape)
+	return on
+}
+
+func savedKeys(t *testing.T, tt *ui.Tester, st *fakeStore, want bool) {
+	t.Helper()
+	untilSaved(t, tt, st, "保存系统键", func(d profiles.Data) bool { return d.Settings.SystemKeys == want })
+}
+
+func TestPresetMacKeysAutoOnAndRestoreOff(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, st := presetKeysSetup(t)
+	clickPreset(t, tt, "Ctrl→⌘")
+	if h.installs != 1 || !keysChecked(t, tt) {
+		t.Fatalf("切到 Mac 键位应开启系统键，安装 %d 次", h.installs)
+	}
+	savedKeys(t, tt, st, true)
+	clickPreset(t, tt, "Mac 键位")
+	if h.uninstalls != 1 || keysChecked(t, tt) {
+		t.Fatalf("切回应关闭系统键，卸载 %d 次", h.uninstalls)
+	}
+	savedKeys(t, tt, st, false)
+}
+
+func TestPresetMacKeysStayOnWhenWasOn(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, _ := presetKeysSetup(t)
+	enableSystemKeys(t, tt)
+	clickPreset(t, tt, "Ctrl→⌘")
+	clickPreset(t, tt, "Mac 键位")
+	if h.uninstalls != 0 || !keysChecked(t, tt) {
+		t.Fatalf("原本开启应保持开启，卸载 %d 次", h.uninstalls)
+	}
+}
+
+func TestPresetMacKeysManualOffKept(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, _ := presetKeysSetup(t)
+	clickPreset(t, tt, "Ctrl→⌘")
+	enableSystemKeys(t, tt) // 手动关闭
+	clickPreset(t, tt, "Mac 键位")
+	if keysChecked(t, tt) {
+		t.Fatal("手动关闭后切回应保持关闭")
+	}
+}
+
+func TestPresetMacKeysManualOnKept(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, _ := presetKeysSetup(t)
+	clickPreset(t, tt, "Ctrl→⌘")
+	enableSystemKeys(t, tt) // 关
+	enableSystemKeys(t, tt) // 开
+	clickPreset(t, tt, "Mac 键位")
+	if !keysChecked(t, tt) {
+		t.Fatal("手动打开后切回应保持开启")
+	}
+}
+
+func TestPresetMacKeysInstallFails(t *testing.T) {
+	old := installSystemKeys
+	installSystemKeys = func(func(winhook.Event) (uint16, bool)) (func(), error) {
+		return nil, errors.New("失败")
+	}
+	t.Cleanup(func() { installSystemKeys = old })
+	tt, _ := presetKeysSetup(t)
+	clickPreset(t, tt, "Ctrl→⌘")
+	if !tt.HasExactText("Mac 键位") {
+		t.Fatalf("预设仍应切换：%q", tt.Texts())
+	}
+	if keysChecked(t, tt) {
+		t.Fatal("安装失败时开关应保持关闭")
+	}
+	clickPreset(t, tt, "Mac 键位")
+}

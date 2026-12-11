@@ -652,12 +652,33 @@ func App(dial Dialer, store Store) func() {
 			}
 			systemKeys.Set(on)
 		}
-		// userSetKeys 是顶栏开关的处理：切换后保存偏好。
-		userSetKeys := func(on bool) {
+		// applyKeys 切换系统键并保存偏好。
+		applyKeys := func(on bool) {
 			setSystemKeys(on)
 			if systemKeys.Peek() == on && settings.SystemKeys != on {
 				settings.SystemKeys = on
 				persist()
+			}
+		}
+		// autoKeys 记录切到"Mac 键位"时自动开启系统键之前的状态；nil 表示没有自动开启过。
+		var autoKeys *bool
+		// userSetKeys 是顶栏开关的处理：用户手动改过就不再按预设恢复。
+		userSetKeys := func(on bool) {
+			autoKeys = nil
+			applyKeys(on)
+		}
+		// presetKeys 在预设切换后调用：toPC 为 true 表示切到"Mac 键位"。
+		presetKeys := func(toPC bool) {
+			if toPC {
+				prev := systemKeys.Peek()
+				applyKeys(true)
+				if systemKeys.Peek() {
+					autoKeys = &prev
+				}
+			} else if autoKeys != nil {
+				prev := *autoKeys
+				autoKeys = nil
+				applyKeys(prev)
 			}
 		}
 		ui.OnCleanup(func() {
@@ -928,7 +949,7 @@ func App(dial Dialer, store Store) func() {
 						a.scaleMenuButton(scaleSel)
 						a.statsMenuButton(show)
 						a.systemKeysMenuButton(systemKeys, userSetKeys)
-						a.presetButton()
+						a.presetButton(presetKeys)
 					}
 					ui.Button("断开").OnClick(disconnect)
 				})
@@ -1093,8 +1114,8 @@ func buttonBit(button int) uint8 {
 	return 0
 }
 
-// presetButton 是顶栏的修饰键预设切换按钮。
-func (a *activeSession) presetButton() {
+// presetButton 是顶栏的修饰键预设切换按钮；切换后用 onChange 通知调用方（toPC 表示切到"Mac 键位"）。
+func (a *activeSession) presetButton(onChange func(toPC bool)) {
 	ui.Button(func() string {
 		if a.preset.Get() == input.PresetPC {
 			return "Mac 键位"
@@ -1105,8 +1126,10 @@ func (a *activeSession) presetButton() {
 		a.releaseAll()
 		if a.preset.Peek() == input.PresetMac {
 			a.preset.Set(input.PresetPC)
+			onChange(true)
 		} else {
 			a.preset.Set(input.PresetMac)
+			onChange(false)
 		}
 		a.img.Focus()
 	})

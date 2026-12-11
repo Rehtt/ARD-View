@@ -1,4 +1,4 @@
-// Package winhook 拦截 Windows 吃掉的系统组合键（Win、Alt+Tab 等），好转发给远程 Mac。
+// Package winhook 拦截 Windows 吃掉的系统组合键（Win、Alt+Tab、Alt+Esc、Ctrl+Esc、Alt+Space），好转发给远程 Mac。
 // 本包的逻辑部分不依赖平台，Windows 上的钩子安装见 hook_windows.go。
 package winhook
 
@@ -14,18 +14,20 @@ type Event struct {
 }
 
 const (
-	vkTab  = 0x09
-	vkEsc  = 0x1B
-	vkLWin = 0x5B
-	vkRWin = 0x5C
+	vkTab   = 0x09
+	vkEsc   = 0x1B
+	vkSpace = 0x20
+	vkLWin  = 0x5B
+	vkRWin  = 0x5C
 )
 
 // usages 是会拦截的虚拟键码对应的 HID usage（键盘页 0x07）。
 var usages = map[uint32]uint16{
-	vkLWin: 0xE3,
-	vkRWin: 0xE7,
-	vkTab:  0x2B,
-	vkEsc:  0x29,
+	vkLWin:  0xE3,
+	vkRWin:  0xE7,
+	vkTab:   0x2B,
+	vkEsc:   0x29,
+	vkSpace: 0x2C,
 }
 
 // Filter 判断一次按键是否由我们拦截，只在一个线程上使用。
@@ -61,6 +63,9 @@ func (f *Filter) Handle(ev Event) (usage uint16, swallow bool) {
 		want = ev.Alt
 	case vkEsc:
 		want = ev.Alt || ev.Ctl
+	case vkSpace:
+		// Alt+Space 会被系统菜单或 PowerToys Run 等先拿走；Mac 键位下是 Cmd+Space。
+		want = ev.Alt
 	}
 	if !want {
 		return 0, false

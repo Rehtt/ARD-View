@@ -197,6 +197,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 - 系统级快捷键（Win 键、Alt+Tab）：mygo 拦截不到这些键。若有需要，评估用 `WH_KEYBOARD_LL` 低级键盘钩子（`golang.org/x/sys/windows`）实现，做成可选开关。
   - 已完成：`internal/winhook` 低级键盘钩子，顶栏"系统键"开关，默认关闭。只拦 Win、Alt+Tab、Alt+Esc、Ctrl+Esc，并且只在本窗口在前台、画面有焦点、会话进行中时拦截；拦下的键按当前修饰键预设发给 Mac。Ctrl+Alt+Del 拦不住。
   - 真机验证（2026-12-10）：正常。
+  - 已完成：系统键转发增加 Alt+Space（"Mac 键位"下即 Cmd+Space）；切到"Mac 键位"预设时自动开启系统键转发，切回时恢复切换前的状态（期间手动改过则保留用户的选择）。
+  - 真机验证（2026-12-11）：自动开启和 Alt+Space 都正常。
 - 多显示器选择（SetDisplayMessage 0x0d）。
 - 发布：`mygo build` 生成安装包，加上签名。
 
