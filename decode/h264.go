@@ -64,6 +64,7 @@ var (
 		Strerror      func(code int32, buf unsafe.Pointer, size uintptr) int32             `ffi:"av_strerror"`
 		FrameAlloc    func() unsafe.Pointer                                                `ffi:"av_frame_alloc"`
 		FrameFree     func(frame *unsafe.Pointer)                                          `ffi:"av_frame_free"`
+		Mallocz       func(size uintptr) unsafe.Pointer                                    `ffi:"av_mallocz"`
 	}
 	swscaleFns struct {
 		SwscaleVersion       func() uint32                                                                                                             `ffi:"swscale_version"`
@@ -85,6 +86,9 @@ var (
 		NewPacket         func(pkt unsafe.Pointer, size int32) int32  `ffi:"av_new_packet"`
 		SendPacket        func(ctx, pkt unsafe.Pointer) int32         `ffi:"avcodec_send_packet"`
 		ReceiveFrame      func(ctx, frame unsafe.Pointer) int32       `ffi:"avcodec_receive_frame"`
+		ParametersAlloc   func() unsafe.Pointer                       `ffi:"avcodec_parameters_alloc"`
+		ParametersFree    func(par *unsafe.Pointer)                   `ffi:"avcodec_parameters_free"`
+		ParametersToCtx   func(ctx, par unsafe.Pointer) int32         `ffi:"avcodec_parameters_to_context"`
 	}
 )
 
