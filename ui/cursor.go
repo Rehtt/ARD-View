@@ -26,6 +26,13 @@ func (a *activeSession) updateCursor(cursors []session.CursorImage, layout *sess
 			ratio = float32(layout.PixelWidth) / float32(layout.PointsWidth)
 		}
 		a.ratio.Set(ratio)
+		a.displays = selectableDisplays(layout.Displays)
+		a.displayN.Set(len(a.displays))
+		if a.haveLayout && a.curDisplay.Peek() != layout.CurrentDisplay {
+			a.displayMove = true // 帧缓冲换了尺寸，帧到达后按适应窗口重新计算
+		}
+		a.haveLayout = true
+		a.curDisplay.Set(layout.CurrentDisplay)
 	}
 	for _, cursor := range cursors {
 		shape := a.cursorCache[cursor.CacheID]

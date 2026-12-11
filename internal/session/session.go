@@ -79,6 +79,19 @@ type Layout struct {
 	// Scale 是当前显示器记录里 +0x08 的服务端缩放系数（当前显示器为 0xffffffff 或找不到时取第一条）。
 	// 不在 (0, 1] 或不是有限数时为 1。
 	Scale float64
+	// Displays 是布局里的显示器记录，按 Mac 给出的顺序。
+	Displays []Display
+}
+
+// Display 是布局里的一条显示器记录。
+type Display struct {
+	ID      uint32
+	Density float64         // 1 或 2；Mac 查不到时为 0
+	Scale   float64         // 与 Layout.Scale 相同的规则：不在 (0,1] 时为 1
+	Points  image.Rectangle // 逻辑边界（点），由 (top,left,bottom,right) 转成 image.Rect(left, top, right, bottom)
+	Pixels  image.Rectangle // 像素边界，同上
+	Main    bool            // 标志位 0
+	Mirror  bool            // 标志位 1
 }
 
 type CursorImage struct {
@@ -152,6 +165,22 @@ func (s *Session) SetServerScaling(factor float64) error {
 	msg := make([]byte, 10)
 	msg[0] = 0x08
 	binary.BigEndian.PutUint64(msg[2:], math.Float64bits(factor))
+	return s.send(msg)
+}
+
+// SetDisplay 选择一块物理显示器；all 为真时选全部显示器组合（id 被忽略，发 0）。可从其他 goroutine 调用。
+// 生效以随后的显示布局为准。
+func (s *Session) SetDisplay(all bool, id uint32) error {
+	if !s.ServerInit().Accepts(0x0d) {
+		return errors.New("服务端不接受 SetDisplay 0x0d")
+	}
+	msg := make([]byte, 8)
+	msg[0] = 0x0d
+	if all {
+		msg[1] = 1
+		id = 0
+	}
+	binary.BigEndian.PutUint32(msg[4:], id)
 	return s.send(msg)
 }
 
@@ -668,7 +697,8 @@ func (s *Session) readLayout(u *Update) error {
 		CurrentDisplay: binary.BigEndian.Uint32(body[0x0a:]),
 		Flags:          binary.BigEndian.Uint32(body[0x0e:]),
 	}
-	l.Scale = layoutScale(body, displays, l.CurrentDisplay)
+	l.Displays = parseDisplays(body[layoutHeader:], displays)
+	l.Scale = layoutScale(l.Displays, l.CurrentDisplay)
 	s.scaleBits.Store(math.Float64bits(l.Scale))
 	if l.PixelWidth != 0 && l.PixelHeight != 0 {
 		if err := checkDimensions("显示布局像素", l.PixelWidth, l.PixelHeight); err != nil {
@@ -680,23 +710,45 @@ func (s *Session) readLayout(u *Update) error {
 	return nil
 }
 
-// layoutScale 取当前显示器记录（+0x10 为显示器 id）的 +0x08 系数；找不到时取第一条。
-func layoutScale(body []byte, displays int, current uint32) float64 {
-	record := body[layoutHeader:]
+// parseDisplays 解析 n 条显示器记录。边界是 (top, left, bottom, right) 四个 u16。
+func parseDisplays(record []byte, n int) []Display {
+	rect := func(b []byte) image.Rectangle {
+		return image.Rect(int(binary.BigEndian.Uint16(b[2:])), int(binary.BigEndian.Uint16(b[0:])),
+			int(binary.BigEndian.Uint16(b[6:])), int(binary.BigEndian.Uint16(b[4:])))
+	}
+	out := make([]Display, n)
+	for i := range out {
+		r := record[i*displayRecord:]
+		flags := binary.BigEndian.Uint32(r[0x24:])
+		scale := math.Float64frombits(binary.BigEndian.Uint64(r[0x08:]))
+		if !validScale(scale) {
+			scale = 1
+		}
+		out[i] = Display{
+			ID:      binary.BigEndian.Uint32(r[0x10:]),
+			Density: math.Float64frombits(binary.BigEndian.Uint64(r[0x00:])),
+			Scale:   scale,
+			Points:  rect(r[0x14:]),
+			Pixels:  rect(r[0x1c:]),
+			Main:    flags&1 != 0,
+			Mirror:  flags&2 != 0,
+		}
+	}
+	return out
+}
+
+// layoutScale 取当前显示器的缩放系数；当前为 0xffffffff 或找不到时取第一条。
+func layoutScale(displays []Display, current uint32) float64 {
 	pick := 0
 	if current != 0xffffffff {
-		for i := 0; i < displays; i++ {
-			if binary.BigEndian.Uint32(record[i*displayRecord+0x10:]) == current {
+		for i, d := range displays {
+			if d.ID == current {
 				pick = i
 				break
 			}
 		}
 	}
-	f := math.Float64frombits(binary.BigEndian.Uint64(record[pick*displayRecord+0x08:]))
-	if !validScale(f) {
-		return 1
-	}
-	return f
+	return displays[pick].Scale
 }
 
 // arm 在收到显示布局后开启服务端推送，并请求一次完整画面。

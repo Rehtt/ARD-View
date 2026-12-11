@@ -33,6 +33,8 @@ type Remote interface {
 	SendKey(keysym uint32, down bool) error
 	// SetServerScaling 请求 Mac 按系数（0 到 1）缩小画面。
 	SetServerScaling(factor float64) error
+	// SetDisplay 选择一块物理显示器；all 为真时选全部显示器组合。
+	SetDisplay(all bool, id uint32) error
 	FetchPasteboard() error
 	SendPasteboardText(text string) error
 	Close() error
@@ -92,6 +94,19 @@ type activeSession struct {
 	lastReq   float64                // 上一次请求的系数，初始 1 表示不发请求
 	cancelFit func()                 // 适应窗口的防抖定时器
 	onScale   func(int)              // 用户在顶栏改缩放后回调，用来保存到设备
+
+	displays    []session.Display            // 最近一次布局里可选的显示器（镜像组只留第一块）
+	displayN    *ui.Signal[int]              // len(displays)，供顶栏决定是否显示按钮
+	curDisplay  *ui.Signal[uint32]           // 最近一次布局的当前显示器，0xffffffff 为全部
+	haveLayout  bool                         // 是否收到过布局
+	displayMove bool                         // 当前显示器变了，下一帧到达后重新计算缩放
+	displayer   *latestSender[displayChoice] // 显示器选择发送 goroutine 的待发槽
+}
+
+// displayChoice 是一次显示器选择。
+type displayChoice struct {
+	all bool
+	id  uint32
 }
 
 // latestSender 把值交给独立 goroutine 发送，避免主线程压缩和写网络。
@@ -221,6 +236,7 @@ func (a *activeSession) close() {
 		a.queue.Close()
 		close(a.clip.done)
 		close(a.scaler.done)
+		close(a.displayer.done)
 		_ = a.remote.Close()
 	}
 }
@@ -314,6 +330,43 @@ func (a *activeSession) systemKeysMenuButton(on *ui.Signal[bool], set func(bool)
 			a.img.Focus()
 		})
 	})
+}
+
+// displayMenuButton 是顶栏的显示器选择菜单，当前显示器打勾；勾选以 Mac 回来的布局为准。
+func (a *activeSession) displayMenuButton() {
+	ui.MenuButton("显示器", func(m *ui.Menu) {
+		cur := a.curDisplay.Peek()
+		for i, d := range a.displays {
+			label := fmt.Sprintf("显示器 %d（%d×%d）", i+1, d.Points.Dx(), d.Points.Dy())
+			if d.Main {
+				label += " · 主屏"
+			}
+			m.Item(label).Checked(cur == d.ID).OnClick(func() {
+				a.displayer.put(displayChoice{id: d.ID})
+				a.img.Focus()
+			})
+		}
+		m.Item("全部显示器").Checked(cur == allDisplays).OnClick(func() {
+			a.displayer.put(displayChoice{all: true})
+			a.img.Focus()
+		})
+	})
+}
+
+const allDisplays = 0xffffffff
+
+// selectableDisplays 去掉镜像组里除第一块以外的成员：同组记录的点边界左上角相同。
+func selectableDisplays(all []session.Display) []session.Display {
+	var out []session.Display
+	for _, d := range all {
+		if d.Mirror && slices.ContainsFunc(out, func(o session.Display) bool {
+			return o.Mirror && o.Points.Min == d.Points.Min
+		}) {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // 缩放选项：前三项是固定系数，最后一项按窗口大小计算。
@@ -574,6 +627,9 @@ func App(dial Dialer, store Store) func() {
 				queue:       input.NewQueue(r),
 				clip:        newLatestSender[string](),
 				scaler:      newLatestSender[float64](),
+				displayer:   newLatestSender[displayChoice](),
+				displayN:    ui.NewSignal(0),
+				curDisplay:  ui.NewSignal(uint32(0)),
 				scaleSel:    scaleSel,
 				effScale:    1,
 				lastReq:     1,
@@ -602,6 +658,7 @@ func App(dial Dialer, store Store) func() {
 			}()
 			go a.clip.run(r.SendPasteboardText)
 			go a.scaler.run(r.SetServerScaling)
+			go a.displayer.run(func(d displayChoice) error { return r.SetDisplay(d.all, d.id) })
 			init := r.ServerInit()
 			a.name = init.Name
 			a.info = ui.NewSignal(fmt.Sprintf("%s %d×%d", a.name, init.Width, init.Height))
@@ -617,7 +674,8 @@ func App(dial Dialer, store Store) func() {
 					a.frameCount++
 					a.fbSize.Set(f.Rect.Size())
 					a.info.Set(fmt.Sprintf("%s %d×%d", a.name, f.Rect.Dx(), f.Rect.Dy()))
-					if first {
+					if first || a.displayMove {
+						a.displayMove = false
 						a.applyScale()
 					}
 				}
@@ -808,6 +866,7 @@ func App(dial Dialer, store Store) func() {
 					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
 					ui.Spacer()
 					if a := current.Peek(); a != nil {
+						ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
 						a.scaleMenuButton(scaleSel)
 						a.statsMenuButton(show)
 						a.systemKeysMenuButton(systemKeys, userSetKeys)

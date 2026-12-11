@@ -43,6 +43,8 @@ type fakeRemote struct {
 	fetches int       // FetchPasteboard 调用次数
 	clips   []string  // SendPasteboardText 收到的文本
 	scales  []float64 // SetServerScaling 收到的系数
+
+	displayCalls []displayCall // SetDisplay 的调用
 }
 
 func (f *fakeRemote) FetchPasteboard() error {
@@ -64,6 +66,25 @@ func (f *fakeRemote) SetServerScaling(factor float64) error {
 	defer f.mu.Unlock()
 	f.scales = append(f.scales, factor)
 	return nil
+}
+
+// displayCall 是一次 SetDisplay 调用。
+type displayCall struct {
+	all bool
+	id  uint32
+}
+
+func (f *fakeRemote) SetDisplay(all bool, id uint32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.displayCalls = append(f.displayCalls, displayCall{all, id})
+	return nil
+}
+
+func (f *fakeRemote) displaySent() []displayCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.displayCalls)
 }
 
 func (f *fakeRemote) scaleCalls() []float64 {
@@ -1685,6 +1706,136 @@ func TestScaleSelectionSurvivesReconnect(t *testing.T) {
 	withFrame(t, tt, r2, 1000, 800)
 	if got := waitScales(t, tt, r2, 1); !slices.Equal(got, []float64{0.5}) {
 		t.Fatalf("重连后缩放请求 = %v，期望 [0.5]", got)
+	}
+}
+
+// twoDisplays 是两块屏的布局：1440×900 主屏和 1280×800。
+func twoDisplays(current uint32) *session.Layout {
+	return &session.Layout{PointsWidth: 2720, PointsHeight: 900, PixelWidth: 2720, PixelHeight: 900, CurrentDisplay: current, Scale: 1,
+		Displays: []session.Display{
+			{ID: 1, Scale: 1, Points: image.Rect(0, 0, 1440, 900), Main: true},
+			{ID: 4, Scale: 1, Points: image.Rect(1440, 0, 2720, 800)},
+		}}
+}
+
+// displayItems 打开显示器菜单，返回项的标签和勾选状态（菜单保持打开）。
+func displayItems(t *testing.T, tt *ui.Tester) (labels []string, checked []bool) {
+	t.Helper()
+	if err := tt.Click("显示器"); err != nil {
+		t.Fatal(err)
+	}
+	m := tt.SystemMenu()
+	if m == nil {
+		t.Fatal("菜单未打开")
+	}
+	for _, it := range m.Items {
+		labels = append(labels, it.Label)
+		checked = append(checked, it.Checked)
+	}
+	return
+}
+
+func TestDisplayMenuHiddenForOne(t *testing.T) {
+	tt, r := connectOK(t)
+	defer tt.Close()
+	withFrame(t, tt, r, 1000, 800)
+	l := twoDisplays(1)
+	l.Displays = l.Displays[:1]
+	sendUpdate(tt, r, session.Update{Layout: l})
+	if tt.HasExactText("显示器") {
+		t.Fatal("只有一块屏时不应显示按钮")
+	}
+}
+
+func TestDisplayMenuMirrorCollapsed(t *testing.T) {
+	tt, r := connectOK(t)
+	defer tt.Close()
+	withFrame(t, tt, r, 1000, 800)
+	l := twoDisplays(1)
+	l.Displays[0].Mirror = true
+	l.Displays[1].Mirror = true
+	l.Displays[1].Points = image.Rect(0, 0, 1280, 800)
+	sendUpdate(tt, r, session.Update{Layout: l})
+	if tt.HasExactText("显示器") {
+		t.Fatal("镜像组只算一块屏，不应显示按钮")
+	}
+}
+
+func TestDisplaySelect(t *testing.T) {
+	tt, r := connectOK(t)
+	defer tt.Close()
+	withFrame(t, tt, r, 1000, 800)
+	if tt.HasExactText("显示器") {
+		t.Fatal("没有布局时不应显示按钮")
+	}
+	sendUpdate(tt, r, session.Update{Layout: twoDisplays(1)})
+	labels, checked := displayItems(t, tt)
+	if want := []string{"显示器 1（1440×900） · 主屏", "显示器 2（1280×800）", "全部显示器"}; !slices.Equal(labels, want) {
+		t.Fatalf("菜单项 = %q，期望 %q", labels, want)
+	}
+	if want := []bool{true, false, false}; !slices.Equal(checked, want) {
+		t.Fatalf("勾选 = %v，期望 %v", checked, want)
+	}
+	if err := tt.ChooseMenuItem("显示器 2（1280×800）"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("远程画面") {
+		t.Fatal("选择后画面应有焦点")
+	}
+	until(t, tt, "SetDisplay", func() bool { return len(r.displaySent()) >= 1 })
+	if got := r.displaySent(); !slices.Equal(got, []displayCall{{false, 4}}) {
+		t.Fatalf("SetDisplay = %v", got)
+	}
+	// Mac 还没回新布局：勾选不变。
+	if _, checked = displayItems(t, tt); !slices.Equal(checked, []bool{true, false, false}) {
+		t.Fatalf("布局回来之前勾选 = %v", checked)
+	}
+	if err := tt.ChooseMenuItem("显示器 2（1280×800）"); err != nil {
+		t.Fatal(err)
+	}
+	sendUpdate(tt, r, session.Update{Layout: twoDisplays(4)})
+	if _, checked = displayItems(t, tt); !slices.Equal(checked, []bool{false, true, false}) {
+		t.Fatalf("布局回来后勾选 = %v", checked)
+	}
+	if err := tt.ChooseMenuItem("全部显示器"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "SetDisplay 全部", func() bool { return len(r.displaySent()) >= 3 })
+	if got := r.displaySent(); got[2] != (displayCall{true, 0}) {
+		t.Fatalf("SetDisplay = %v", got)
+	}
+	sendUpdate(tt, r, session.Update{Layout: twoDisplays(0xffffffff)})
+	if _, checked = displayItems(t, tt); !slices.Equal(checked, []bool{false, false, true}) {
+		t.Fatalf("全部显示器后勾选 = %v", checked)
+	}
+	if err := tt.ChooseMenuItem("全部显示器"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 选了适应窗口后换屏：新布局和新帧到达后重新计算并请求缩放。
+func TestDisplaySwitchRefits(t *testing.T) {
+	old := windowDPIScale
+	windowDPIScale = func() float64 { return 1 }
+	defer func() { windowDPIScale = old }()
+	tt, r := connectOK(t)
+	defer tt.Close()
+	withFrame(t, tt, r, 3000, 2400)
+	sendUpdate(tt, r, session.Update{Layout: twoDisplays(1)})
+	chooseScale(t, tt, "适应窗口", nil)
+	got := waitScales(t, tt, r, 1)
+	// 换到一块小屏：原始尺寸变成 400×300，比窗口小，系数封顶 1。
+	r.fb = image.NewRGBA(image.Rect(0, 0, 400, 300))
+	l := twoDisplays(4)
+	l.Scale = got[0]
+	l.PixelWidth, l.PixelHeight, l.PointsWidth, l.PointsHeight = 400, 300, 400, 300
+	sendUpdate(tt, r, session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect}, Layout: l})
+	if !tt.HasText("400×300") {
+		t.Fatalf("帧尺寸未更新：%q", tt.Texts())
+	}
+	until(t, tt, "换屏后重新请求缩放", func() bool { return len(r.scaleCalls()) >= 2 })
+	if now := r.scaleCalls(); now[1] == got[0] {
+		t.Fatalf("缩放请求 = %v，换屏后应重新计算", now)
 	}
 }
 

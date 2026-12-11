@@ -8,6 +8,7 @@ import (
 	"image"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -237,7 +238,15 @@ func TestFullFlow(t *testing.T) {
 
 	u := mustUpdate(t, sess) // MiscStatus 和 Bell 已在明文阶段处理，这里是布局
 	wantLayout := Layout{PointsWidth: 32, PointsHeight: 16, PixelWidth: 64, PixelHeight: 32, CurrentDisplay: 7, Flags: 0x0c, Scale: 1}
-	if u.Layout == nil || *u.Layout != wantLayout || !u.Resized {
+	if u.Layout != nil {
+		if len(u.Layout.Displays) == 0 {
+			t.Fatal("布局应带显示器记录")
+		}
+		l := *u.Layout
+		l.Displays = nil
+		u.Layout = &l
+	}
+	if u.Layout == nil || !reflect.DeepEqual(*u.Layout, wantLayout) || !u.Resized {
 		t.Fatalf("布局更新不符：%+v", u)
 	}
 	if b := sess.Framebuffer().Bounds(); b.Dx() != 64 || b.Dy() != 32 {

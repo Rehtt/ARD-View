@@ -6,6 +6,7 @@ import (
 	"image"
 	"io"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/rehtt/ard/internal/record"
@@ -189,5 +190,70 @@ func TestScaledPointerChecksCurrentFramebuffer(t *testing.T) {
 	s.scaleBits.Store(math.Float64bits(0.5))
 	if err := s.SendPointer(0, 10, 0); err == nil {
 		t.Fatal("坐标超出当前帧缓冲应报错")
+	}
+}
+
+func displayCommands() [16]byte {
+	var c [16]byte
+	c[1] = 0x04 // 0x0d
+	return c
+}
+
+func TestSetDisplayWire(t *testing.T) {
+	for _, tc := range []struct {
+		all  bool
+		id   uint32
+		want []byte
+	}{
+		{false, 4, []byte{0x0d, 0, 0, 0, 0, 0, 0, 0x04}},
+		{true, 7, []byte{0x0d, 1, 0, 0, 0, 0, 0, 0}},
+	} {
+		sess, err := startPairCommands(t, 10, 10, 0, displayCommands(), nil, func(m *fakeMac) {
+			m.readN(m.rd, 20+4+44)
+			m.expect(m.rd, "SetDisplay", tc.want)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.SetDisplay(tc.all, tc.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSetDisplayRejects(t *testing.T) {
+	key := []byte{0x04, 1, 0, 0, 0, 0, 0, 0x41}
+	sess, err := startPairCommands(t, 10, 10, 0, [16]byte{}, nil, func(m *fakeMac) {
+		m.readN(m.rd, 20+4+44)
+		m.expect(m.rd, "第一条消息", key)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SetDisplay(false, 4); err == nil {
+		t.Fatal("期望返回错误")
+	}
+	if err := sess.SendKey(0x41, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLayoutDisplays(t *testing.T) {
+	rec := func(density float64, id uint32, pts, px [4]int, flags uint32) []byte {
+		return cat(f64(density), f64(1), u32(id),
+			u16(pts[0]), u16(pts[1]), u16(pts[2]), u16(pts[3]),
+			u16(px[0]), u16(px[1]), u16(px[2]), u16(px[3]),
+			u32(flags), make([]byte, 0x38-0x28))
+	}
+	body := cat(u16(5), u16(2720), u16(900), u16(4160), u16(1800), u32(1), u32(0x04), u16(2),
+		rec(2, 1, [4]int{0, 0, 900, 1440}, [4]int{0, 0, 1800, 2880}, 1),
+		rec(1, 4, [4]int{0, 1440, 800, 2720}, [4]int{0, 2880, 800, 4160}, 2))
+	l := parseLayout(t, cat(u16(len(body)), body))
+	want := []Display{
+		{ID: 1, Density: 2, Scale: 1, Points: image.Rect(0, 0, 1440, 900), Pixels: image.Rect(0, 0, 2880, 1800), Main: true},
+		{ID: 4, Density: 1, Scale: 1, Points: image.Rect(1440, 0, 2720, 800), Pixels: image.Rect(2880, 0, 4160, 800), Mirror: true},
+	}
+	if !reflect.DeepEqual(l.Displays, want) {
+		t.Fatalf("Displays = %+v，期望 %+v", l.Displays, want)
 	}
 }
