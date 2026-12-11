@@ -453,8 +453,8 @@ func TestResizeFlow(t *testing.T) {
 	if be.Uint32(d[0x7a:]) != 1 || be.Uint32(d[0x7e:]) != 4 || be.Uint32(d[0x9c:]) != 1920 || be.Uint32(d[0x9c+4:]) != 1080 {
 		t.Fatal("动态 0x1d 的字段不符")
 	}
-	if !h.s.Stats().ResizeSent {
-		t.Fatal("ResizeSent 应为真")
+	if h.s.Stats().Resizes != 1 {
+		t.Fatal("Resizes 应为 1")
 	}
 	feed(t, h.s, layoutUpdate(1920, 1080))
 	if o, d := h.counts(); o != 2 || d != 1 {
@@ -498,7 +498,7 @@ func TestNoResizeWhenDisabled(t *testing.T) {
 	h := newHarness(t)
 	h.begin()
 	feed(t, h.s, answerUpdate())
-	if _, d := h.counts(); d != 0 || h.s.Stats().ResizeSent {
+	if _, d := h.counts(); d != 0 || h.s.Stats().Resizes != 0 {
 		t.Fatal("未配置时不应发 0x1d")
 	}
 	// 请求尺寸与 offer 尺寸相同也不发。
@@ -513,7 +513,7 @@ func TestNoResizeWhenDisabled(t *testing.T) {
 	h3.s.cfg.SendDisplay = nil
 	h3.begin()
 	feed(t, h3.s, answerUpdate())
-	if h3.s.Stats().ResizeSent {
+	if h3.s.Stats().Resizes != 0 {
 		t.Fatal("SendDisplay 为 nil 时不应发 0x1d")
 	}
 }
@@ -585,4 +585,114 @@ func TestReofferNewSSRC(t *testing.T) {
 		}
 		return binary.BigEndian.Uint32(plain[8:]) == 0x12345678
 	})
+}
+
+// displaySize 取第 i 条 0x1d 的第一个模式尺寸。
+func (h *harness) displaySize(i int) [2]int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d := h.displays[i][0x0c:]
+	be := binary.BigEndian
+	return [2]int{int(be.Uint32(d[0x9c:])), int(be.Uint32(d[0x9c+4:]))}
+}
+
+func TestResizeBeforeAnswerUsesWant(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	if err := h.s.Resize(1280, 720); err != nil {
+		t.Fatal(err)
+	}
+	if _, d := h.counts(); d != 0 {
+		t.Fatal("应答前不应发 0x1d")
+	}
+	feed(t, h.s, answerUpdate())
+	if _, d := h.counts(); d != 1 || h.displaySize(0) != [2]int{1280, 720} {
+		t.Fatalf("应答后应发 1280x720：%d", d)
+	}
+}
+
+func TestResizeAfterAnswerEachOnce(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	feed(t, h.s, answerUpdate()) // 兜底 1920x1080
+	feed(t, h.s, layoutUpdate(1920, 1080))
+	if err := h.s.Resize(1600, 900); err != nil {
+		t.Fatal(err)
+	}
+	feed(t, h.s, layoutUpdate(1600, 900))
+	feed(t, h.s, layoutUpdate(1600, 900))
+	if err := h.s.Resize(1280, 720); err != nil {
+		t.Fatal(err)
+	}
+	feed(t, h.s, layoutUpdate(1280, 720))
+	feed(t, h.s, layoutUpdate(1280, 720))
+	o, d := h.counts()
+	if d != 3 || o != 4 {
+		t.Fatalf("0x1c %d，0x1d %d", o, d)
+	}
+	if h.displaySize(1) != [2]int{1600, 900} || h.displaySize(2) != [2]int{1280, 720} {
+		t.Fatal("0x1d 尺寸不符")
+	}
+	if h.s.Stats().Resizes != 3 {
+		t.Fatalf("Resizes %d", h.s.Stats().Resizes)
+	}
+}
+
+func TestResizeDedupByRequest(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	feed(t, h.s, answerUpdate())
+	for i := 0; i < 3; i++ {
+		_ = h.s.Resize(1280, 720)
+	}
+	if _, d := h.counts(); d != 2 {
+		t.Fatalf("同尺寸重复应只发一次：%d", d)
+	}
+	// 请求 3840x2400，Mac 截断为 3840x2160，再请求同尺寸不发。
+	_ = h.s.Resize(3840, 2400)
+	feed(t, h.s, layoutUpdate(3840, 2160))
+	_ = h.s.Resize(3840, 2400)
+	if _, d := h.counts(); d != 3 {
+		t.Fatalf("截断后重复请求不应再发：%d", d)
+	}
+}
+
+func TestResizeAfterCloseOrNoSender(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	feed(t, h.s, answerUpdate())
+	_ = h.s.Close()
+	if err := h.s.Resize(1000, 700); err != nil {
+		t.Fatal(err)
+	}
+	if _, d := h.counts(); d != 1 {
+		t.Fatalf("Close 后不应发：%d", d)
+	}
+	h2 := newHarness(t)
+	h2.s.cfg.SendDisplay = nil
+	h2.begin()
+	feed(t, h2.s, answerUpdate())
+	if err := h2.s.Resize(1000, 700); err != nil {
+		t.Fatal(err)
+	}
+	if _, d := h2.counts(); d != 0 {
+		t.Fatal("SendDisplay 为 nil 不应发")
+	}
+}
+
+func TestResizeConcurrentWithFeed(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50; i++ {
+			_ = h.s.Resize(640+8*i, 480+8*i)
+		}
+	}()
+	feed(t, h.s, answerUpdate())
+	for i := 0; i < 50; i++ {
+		feed(t, h.s, layoutUpdate(640+8*i, 480+8*i))
+	}
+	<-done
 }

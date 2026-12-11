@@ -40,7 +40,7 @@ type Stats struct {
 	KeyReqs        uint64 // RequestKeyframe 的调用次数
 	Offers         uint64 // 已发 0x1c 的次数（含初始 offer）
 	Answers        uint64 // 收到 Mac 应答的次数
-	ResizeSent     bool   // 已发出降分辨率的 0x1d
+	Resizes        uint64 // 已发 0x1d 的次数
 	LayoutW        int    // 最近一次布局的像素宽
 	LayoutH        int    // 最近一次布局的像素高
 }
@@ -96,8 +96,13 @@ type Stream struct {
 	haveLayout, havePorts bool
 	audioPort, videoPort  uint16
 	offered               bool
-	offeredW, offeredH    int  // 最近一次 0x1c 用的像素尺寸
-	answered              bool // 已处理过第一个应答（降分辨率只在这时判断一次）
+	offeredW, offeredH    int // 最近一次 0x1c 用的像素尺寸
+
+	// 动态 0x1d 的状态，Resize（任意 goroutine）和 onAnswer（读 goroutine）共用，由 resizeMu 保护。
+	resizeMu  sync.Mutex
+	want      [2]int // 最近请求的目标尺寸
+	requested [2]int // 最近一次实际发出的 0x1d 尺寸
+	answered  bool   // 已收到第一个应答
 
 	mu     sync.Mutex // 保护 closed 和 legs
 	closed bool
@@ -112,7 +117,7 @@ type Stream struct {
 	wantKey                             atomic.Bool
 	lastSSRC                            atomic.Uint64 // 最近一个认证通过的视频 RTP 的 SSRC；高位为 1 表示已知
 	offerCount, answerCount             atomic.Uint64
-	resizeSent                          atomic.Bool
+	resizes                             atomic.Uint64
 	layoutW, layoutH                    atomic.Int64
 	rtp, lost, overflow, bytes, keyReqs atomic.Uint64
 
@@ -160,14 +165,14 @@ func (s *Stream) Stats() Stats {
 		Datagrams: s.datagrams.Load(), Foreign: s.foreign.Load(), AuthFail: s.authFail.Load(),
 		Units: s.units.Load(), AudioDatagrams: s.audio.Load(),
 		RTP: s.rtp.Load(), Lost: s.lost.Load(), Overflow: s.overflow.Load(), Bytes: s.bytes.Load(), KeyReqs: s.keyReqs.Load(),
-		Offers: s.offerCount.Load(), Answers: s.answerCount.Load(), ResizeSent: s.resizeSent.Load(),
+		Offers: s.offerCount.Load(), Answers: s.answerCount.Load(), Resizes: s.resizes.Load(),
 		LayoutW: int(s.layoutW.Load()), LayoutH: int(s.layoutH.Load()),
 	}
 }
 
 // Feed 处理一条服务端更新（只在 RFB 读 goroutine 里调用）。布局和端口到齐时：绑定两条腿、
 // 启动接收和发送 goroutine、发送 offer，只做一次。之后：
-//   - 第一个应答到达且配置了目标尺寸、与 offer 尺寸不同时，发一次动态 0x1d；
+//   - 第一个应答到达且目标尺寸（Resize 记下的，或配置的兜底）与 offer 尺寸不同时，发一次动态 0x1d；
 //   - 布局的像素尺寸与最近一次 0x1c 不同时，用同一个 Offers（同样的密钥和 SSRC）按布局尺寸再发 0x1c，
 //     Mac 在布局之后停止发媒体，直到收到新的 0x1c。尺寸相同的布局不触发，所以不会循环。
 //
@@ -192,7 +197,7 @@ func (s *Stream) Feed(u session.Update) error {
 			if s.offered {
 				s.answerCount.Add(1)
 				s.advance(stageAnswered)
-				if err := s.onAnswer(); err != nil {
+				if err := s.onAnswer(s.offeredW, s.offeredH); err != nil {
 					return err
 				}
 			}
@@ -218,21 +223,57 @@ func (s *Stream) Feed(u session.Update) error {
 	return s.start()
 }
 
-// onAnswer 在第一个应答时判断是否请求降分辨率；整个会话最多发一次。
-func (s *Stream) onAnswer() error {
+// onAnswer 在第一个应答时记下 answered，并发出第一次 0x1d：优先用 Resize 记下的 want，
+// 没有则用 cfg 的兜底尺寸；与 offer 尺寸相同或为 0 则不发。offerW/H 由调用方（读 goroutine）传入。
+func (s *Stream) onAnswer(offerW, offerH int) error {
+	s.resizeMu.Lock()
+	defer s.resizeMu.Unlock()
 	if s.answered {
 		return nil
 	}
 	s.answered = true
-	w, h := s.cfg.ResizeWidth, s.cfg.ResizeHeight
-	if s.cfg.SendDisplay == nil || w <= 0 || h <= 0 || (w == s.offeredW && h == s.offeredH) {
+	w, h := s.want[0], s.want[1]
+	if w <= 0 || h <= 0 {
+		w, h = s.cfg.ResizeWidth, s.cfg.ResizeHeight
+	}
+	if w <= 0 || h <= 0 || (w == offerW && h == offerH) {
+		return nil
+	}
+	return s.sendResizeLocked(w, h)
+}
+
+// Resize 请求 Mac 把输出改成 w×h（像素，1x）。可从任意 goroutine 调用。
+// 还没收到第一个应答时只记录，应答时再发；去重按上次请求的尺寸（Mac 可能回更小的布局）。
+func (s *Stream) Resize(w, h int) error {
+	if w <= 0 || h <= 0 || s.cfg.SendDisplay == nil {
+		return nil
+	}
+	s.resizeMu.Lock()
+	defer s.resizeMu.Unlock()
+	s.want = [2]int{w, h}
+	if !s.answered || s.want == s.requested {
+		return nil
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil
+	}
+	return s.sendResizeLocked(w, h)
+}
+
+// sendResizeLocked 发 0x1d；调用方持有 resizeMu。
+func (s *Stream) sendResizeLocked(w, h int) error {
+	if s.cfg.SendDisplay == nil {
 		return nil
 	}
 	msg := hpmedia.DisplayConfiguration(uint16(w), uint16(h), uint16(w), uint16(h), true)
 	if err := s.cfg.SendDisplay(msg); err != nil {
 		return fmt.Errorf("发送显示配置：%w", err)
 	}
-	s.resizeSent.Store(true)
+	s.requested = [2]int{w, h}
+	s.resizes.Add(1)
 	return nil
 }
 

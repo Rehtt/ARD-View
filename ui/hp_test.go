@@ -24,6 +24,21 @@ type hpRemote struct {
 	keyReqs  atomic.Int32
 	closeVid sync.Once
 	stats    atomic.Pointer[hpstream.Stats] // 非空时覆盖默认的 HPStats
+	rmu      sync.Mutex
+	resizes  []image.Point // ResizeDisplay 的调用记录
+}
+
+func (r *hpRemote) ResizeDisplay(w, h int) error {
+	r.rmu.Lock()
+	defer r.rmu.Unlock()
+	r.resizes = append(r.resizes, image.Pt(w, h))
+	return nil
+}
+
+func (r *hpRemote) resizeCalls() []image.Point {
+	r.rmu.Lock()
+	defer r.rmu.Unlock()
+	return append([]image.Point(nil), r.resizes...)
 }
 
 func newHPRemote() *hpRemote {
@@ -407,10 +422,128 @@ func TestHPMouseUsesLayoutSize(t *testing.T) {
 }
 
 func TestHPDiagnosticLineResize(t *testing.T) {
-	st := &hpstream.Stats{Stage: "已应答", LayoutW: 1920, LayoutH: 1080, ResizeSent: true, Offers: 2, Answers: 3}
+	st := &hpstream.Stats{Stage: "已应答", LayoutW: 1920, LayoutH: 1080, Resizes: 2, Offers: 2, Answers: 3}
 	tt, _, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, st)
 	defer tt.Close()
 	until(t, tt, "诊断行", func() bool {
-		return tt.HasText("HP：已应答 · 布局 1920×1080（已请求降分辨率） · offer 2/应答 3 · 视频包")
+		return tt.HasText("HP：已应答 · 布局 1920×1080 · 调整 2 次 · offer 2/应答 3 · 视频包")
 	})
+}
+
+func TestHPTarget(t *testing.T) {
+	for _, c := range []struct {
+		w, h, dpi float64
+		want      image.Point
+	}{
+		{1001, 701, 1, image.Pt(1000, 696)},
+		{300, 200, 1, image.Pt(640, 480)},
+		{5000, 3000, 1, image.Pt(3840, 2160)},
+		{1000, 700, 1.25, image.Pt(1248, 872)},
+	} {
+		if got := hpTarget(c.w, c.h, c.dpi); got != c.want {
+			t.Errorf("hpTarget(%v,%v,%v) = %v，期望 %v", c.w, c.h, c.dpi, got, c.want)
+		}
+	}
+}
+
+// 高性能会话：窗口尺寸变化防抖 800 ms 后恰好请求一次，尺寸不变不再请求。
+func TestHPResizeDebounce(t *testing.T) {
+	old := windowDPIScale
+	windowDPIScale = func() float64 { return 1 }
+	defer func() { windowDPIScale = old }()
+	tt, r, _ := connectHP(t, &fakeDecoder{w: 64, h: 48})
+	defer tt.Close()
+	want := func() image.Point {
+		box, ok := tt.Find("远程画面")
+		if !ok {
+			t.Fatal("找不到画面元素")
+		}
+		return hpTarget(float64(box.W), float64(box.H), 1)
+	}
+	tt.Resize(900, 600)
+	tt.Advance(time.Second) // 让会话建立和首次布局触发的防抖先走完
+	until(t, tt, "首次请求", func() bool { return len(r.resizeCalls()) >= 1 })
+	base := len(r.resizeCalls())
+	tt.Resize(1100, 800)
+	tt.Advance(300 * time.Millisecond)
+	tt.Resize(1200, 760)
+	tt.Advance(499 * time.Millisecond)
+	if n := len(r.resizeCalls()); n != base {
+		t.Fatalf("防抖期内不应请求：%d %v", n-base, r.resizeCalls())
+	}
+	tt.Advance(301 * time.Millisecond)
+	until(t, tt, "请求一次", func() bool { return len(r.resizeCalls()) == base+1 })
+	if got := r.resizeCalls()[base]; got != want() {
+		t.Fatalf("请求 %v，期望 %v", got, want())
+	}
+	// 同尺寸再触发：不再请求。
+	tt.Resize(1200, 760)
+	tt.Advance(2 * time.Second)
+	time.Sleep(50 * time.Millisecond)
+	if n := len(r.resizeCalls()); n != base+1 {
+		t.Fatalf("尺寸不变不应再请求：%d", n-base)
+	}
+}
+
+// stdResizeRemote 是会记录 ResizeDisplay 的标准会话 remote。
+type stdResizeRemote struct {
+	*fakeRemote
+	calls atomic.Int32
+}
+
+func (r *stdResizeRemote) ResizeDisplay(int, int) error { r.calls.Add(1); return nil }
+
+func TestStdSessionNoResizeDisplay(t *testing.T) {
+	tt, dialed, reply := setupWith(t, newFakeStore(devProfile()))
+	r := &stdResizeRemote{fakeRemote: newFakeRemote()}
+	reply <- func() (Remote, error) { return r, nil }
+	doubleClick(t, tt, "mac.local")
+	waitDial(t, tt, dialed)
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	defer tt.Close()
+	tt.Resize(1100, 800)
+	tt.Advance(3 * time.Second)
+	time.Sleep(50 * time.Millisecond)
+	if n := r.calls.Load(); n != 0 {
+		t.Fatalf("标准会话不应调用 ResizeDisplay：%d", n)
+	}
+}
+
+// 布局 1600×900，元素接近方形：中心点映射到 (800,450)，letterbox 区域不发按下。
+func TestHPMouseLetterbox(t *testing.T) {
+	tt, r, _ := connectHP(t, &fakeDecoder{w: 64, h: 48})
+	defer tt.Close()
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "画面尺寸更新", func() bool { return tt.HasText("64×48") })
+	sendUpdate(tt, r.fakeRemote, session.Update{Layout: &session.Layout{PixelWidth: 1600, PixelHeight: 900}})
+	tt.Resize(1000, 1000)
+	tt.Advance(time.Second)
+	box, ok := tt.Find("远程画面")
+	if !ok {
+		t.Fatal("找不到画面元素")
+	}
+	if box.W/box.H > 1.5 {
+		t.Skipf("元素不够方：%v×%v", box.W, box.H)
+	}
+	p := box.Center()
+	tt.PressButton(p, 0, 1)
+	tt.ReleaseButton(p, 0)
+	until(t, tt, "发送事件", func() bool { return len(r.events()) >= 3 })
+	for _, e := range r.events() {
+		if e.x < 798 || e.x > 802 || e.y < 448 || e.y > 452 {
+			t.Fatalf("坐标应约为 (800,450)：%+v", r.events())
+		}
+	}
+	n := len(r.events())
+	top := p
+	top.Y = box.Y + 2 // 方形元素里 16:9 画面的上边之外
+	tt.PressButton(top, 0, 1)
+	tt.ReleaseButton(top, 0)
+	tt.Advance(100 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	for _, e := range r.events()[n:] {
+		if e.mask != 0 {
+			t.Fatalf("letterbox 不应发按下：%+v", e)
+		}
+	}
 }

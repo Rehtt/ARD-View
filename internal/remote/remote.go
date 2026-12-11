@@ -17,7 +17,7 @@ import (
 	"github.com/rehtt/ard/internal/tcpinfo"
 )
 
-// 高性能会话首个应答后请求的显示尺寸（像素，1x）。本步固定为 1920×1080，以后改为跟随窗口。
+// UI 还没给出窗口尺寸时的兜底：高性能会话首个应答后请求的显示尺寸（像素，1x）。
 const (
 	hpResizeWidth  = 1920
 	hpResizeHeight = 1080
@@ -98,6 +98,14 @@ func (c *Conn) RequestKeyframe() {
 	if c.stream != nil {
 		c.stream.RequestKeyframe()
 	}
+}
+
+// ResizeDisplay 请求高性能会话把 Mac 输出改成 w×h（像素，1x）；标准会话什么也不做。
+func (c *Conn) ResizeDisplay(w, h int) error {
+	if c.stream == nil {
+		return nil
+	}
+	return c.stream.Resize(w, h)
 }
 
 // hpRemoteIP 取 TCP 连接对端的 IPv4 地址；媒体流只在 IPv4 上监听。

@@ -71,6 +71,11 @@ type hpStatser interface {
 	HPStats() (hpstream.Stats, bool)
 }
 
+// hpResizer 是高性能会话的 Remote 额外提供的接口：请求 Mac 把输出改成指定像素尺寸。
+type hpResizer interface {
+	ResizeDisplay(w, h int) error
+}
+
 // hpDiag 是解码 goroutine 的计数，解码 goroutine 写、主线程读。
 type hpDiag struct {
 	calls, errs, images atomic.Uint64
@@ -97,8 +102,8 @@ func (d *hpDiag) lastError() string {
 // diagText 拼出高性能会话的诊断行；不含密钥、码流内容和地址。
 func diagText(st hpstream.Stats, d *hpDiag) string {
 	resize := ""
-	if st.ResizeSent {
-		resize = "（已请求降分辨率）"
+	if st.Resizes > 0 {
+		resize = fmt.Sprintf(" · 调整 %d 次", st.Resizes)
 	}
 	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
 		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.Units, st.Lost, st.Overflow,
@@ -232,6 +237,9 @@ type activeSession struct {
 	lastReq   float64                // 上一次请求的系数，初始 1 表示不发请求
 	cancelFit func()                 // 适应窗口的防抖定时器
 	onScale   func(int)              // 用户在顶栏改缩放后回调，用来保存到设备
+
+	resizer    *latestSender[image.Point] // 高性能会话的分辨率请求待发槽；非高性能会话或 remote 不支持时为 nil
+	lastResize image.Point                // 上一次放进 resizer 的尺寸，只在主线程读写
 
 	displays    []session.Display            // 最近一次布局里可选的显示器（镜像组只留第一块）
 	displayN    *ui.Signal[int]              // len(displays)，供顶栏决定是否显示按钮
@@ -382,6 +390,9 @@ func (a *activeSession) close() {
 		a.queue.Close()
 		close(a.clip.done)
 		close(a.scaler.done)
+		if a.resizer != nil {
+			close(a.resizer.done)
+		}
 		close(a.displayer.done)
 		_ = a.remote.Close()
 	}
@@ -641,12 +652,55 @@ func (a *activeSession) fitNow() {
 	a.requestScale(f)
 }
 
-// bindScale 监听画面元素尺寸，选择适应窗口时防抖 500 ms 后重新计算。
+// hpResizeDebounce 是高性能会话里窗口尺寸变化后的防抖时间。
+const hpResizeDebounce = 800 * time.Millisecond
+
+// hpTarget 把元素尺寸（点）换算成请求的像素尺寸：乘 DPI 比例、四舍五入、向下对齐到 8，再限制范围。
+func hpTarget(w, h, dpi float64) image.Point {
+	snap := func(v float64, lo, hi int) int {
+		return min(hi, max(lo, int(math.Round(v*dpi))/8*8))
+	}
+	return image.Pt(snap(w, 640, 3840), snap(h, 480, 2160))
+}
+
+// fitHP 按画面元素尺寸请求 Mac 输出同样大小的分辨率。1x：像素=点（乘窗口 DPI 比例后取像素）；
+// 2x（HiDPI）留待以后。目标向下对齐到 8 的倍数，并限制在 640×480 到 3840×2160。
+func (a *activeSession) fitHP() {
+	box := a.boxSize.Peek()
+	if a.closed || a.resizer == nil || box.Width <= 0 || box.Height <= 0 {
+		return
+	}
+	dpi := 1.0
+	if windowDPIScale != nil {
+		if d := windowDPIScale(); d > 0 {
+			dpi = d
+		}
+	}
+	target := hpTarget(float64(box.Width), float64(box.Height), dpi)
+	if target == a.lastResize {
+		return
+	}
+	a.lastResize = target
+	a.resizer.put(target)
+}
+
+// bindScale 监听画面元素尺寸：高性能会话防抖 800 ms 后请求分辨率；
+// 标准会话在选择适应窗口时防抖 500 ms 后重新计算缩放。
 func (a *activeSession) bindScale() {
 	c := ui.Current()
 	a.boxSize = a.img.Size()
 	ui.Effect(func() {
 		size := a.boxSize.Get()
+		if a.hp {
+			if a.closed || a.resizer == nil || size.Width <= 0 {
+				return
+			}
+			if a.cancelFit != nil {
+				a.cancelFit()
+			}
+			a.cancelFit = c.After(hpResizeDebounce, a.fitHP)
+			return
+		}
 		if a.closed || size.Width <= 0 || a.scaleSel.Peek() != scaleFit {
 			return
 		}
@@ -894,6 +948,10 @@ func App(dial Dialer, store Store) func() {
 			}()
 			go a.clip.run(r.SendPasteboardText)
 			go a.scaler.run(r.SetServerScaling)
+			if rs, ok := r.(hpResizer); ok && hp {
+				a.resizer = newLatestSender[image.Point]()
+				go a.resizer.run(func(p image.Point) error { return rs.ResizeDisplay(p.X, p.Y) })
+			}
 			go a.displayer.run(func(d displayChoice) error { return r.SetDisplay(d.all, d.id) })
 			init := r.ServerInit()
 			a.name = init.Name
