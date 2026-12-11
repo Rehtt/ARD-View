@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/rehtt/ard/internal/auth/rsa1"
+	"github.com/rehtt/ard/internal/hpmedia"
 	"github.com/rehtt/ard/internal/mvs"
 	"github.com/rehtt/ard/internal/record"
 	"github.com/rehtt/ard/internal/rfb"
@@ -39,6 +40,8 @@ const (
 const (
 	encRaw          = 0
 	encZlib         = 6
+	encZRLE         = 16
+	encMedia        = 1010         // 0x3f2，高性能模式的媒体流协商
 	encAdaptive     = mvs.Encoding // 0x3f3，即 1011
 	encCursorPos    = 1100
 	encDisplayInfo  = 1101
@@ -117,6 +120,8 @@ type Update struct {
 	// 内容里没有文本时指向空串；超过上限时为 nil，同时 PasteboardTooLarge 为真。
 	Pasteboard         *string
 	PasteboardTooLarge bool
+	// Media 是本条消息里的 1010 矩形回复（仅高性能会话），按到达顺序。
+	Media []hpmedia.Reply
 }
 
 // Session 是已建立的屏幕共享会话。ReadUpdate 只能在一个 goroutine 里调用；
@@ -137,6 +142,9 @@ type Session struct {
 	// Raw/zlib 矩形和 0x3f3 瓦片画在同一块帧缓冲上，"复制前一个/上方瓦片"才能读到 Raw 写入的像素。
 	// 解码、像素写入和 Framebuffer() 的像素访问都在读 goroutine 里进行，不需要额外加锁。
 	dec *mvs.Decoder
+
+	// hp 为真表示高性能会话：画面走 UDP+SRTP，RFB 里的画面矩形只按长度跳过。
+	hp bool
 
 	// scaleBits 是生效的服务端缩放系数（math.Float64bits）。读 goroutine 写，发送方法读；0 表示未设置，按 1 处理。
 	scaleBits atomic.Uint64
@@ -188,6 +196,8 @@ func (s *Session) SetDisplay(all bool, id uint32) error {
 type Options struct {
 	// Adaptive 为真时在 SetEncodings 里把 0x3f3 放在 zlib 之前，Mac 改用有损的 Adaptive 画面。
 	Adaptive bool
+	// HighPerformance 为真时协商高性能模式（SetDisplayConfiguration + 1010 编码），与 Adaptive 互斥。
+	HighPerformance bool
 }
 
 // Connect 完成版本握手、类型 33 认证和会话建立。服务端没提供 33 时返回错误。
@@ -243,6 +253,9 @@ func Start(rw io.ReadWriter, wrapKey [16]byte) (*Session, error) {
 
 // StartWith 与 Start 相同，但可以指定会话选项。
 func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, error) {
+	if opts.HighPerformance && opts.Adaptive {
+		return nil, errors.New("HighPerformance 与 Adaptive 不能同时使用")
+	}
 	// 明文阶段和记录层共用同一个 bufio.Reader，避免已缓冲的记录数据丢失。
 	plain := bufio.NewReader(rw)
 	if _, err := rw.Write([]byte{0x81}); err != nil {
@@ -261,6 +274,9 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 	if _, err := rw.Write(buildPrelude()); err != nil {
 		return nil, fmt.Errorf("发送明文 prelude：%w", err)
 	}
+	if opts.HighPerformance && (!info.Accepts(0x1c) || !info.Accepts(0x1d)) {
+		return nil, errors.New("Mac 不支持高性能模式") //nolint:staticcheck // Mac 是专有名词。
+	}
 	key, iv, err := readRekey(plain, wrapKey)
 	if err != nil {
 		return nil, err
@@ -270,6 +286,18 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 		fb:   image.NewRGBA(image.Rect(0, 0, int(info.Width), int(info.Height))),
 		br:   bufio.NewReader(record.NewReader(plain, key, iv)),
 		w:    record.NewWriter(rw, key, iv),
+		hp:   opts.HighPerformance,
+	}
+	if s.hp {
+		// 高性能会话不发 SetPixelFormat，第一个布局到达后才发（见 arm）。
+		m := hpmedia.OpeningMode
+		if err := s.send(hpmedia.DisplayConfiguration(m[0], m[1], m[2], m[3], false)); err != nil {
+			return nil, fmt.Errorf("发送 SetDisplayConfiguration：%w", err)
+		}
+		if err := s.ResendEncodings(); err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	if opts.Adaptive {
 		s.dec = mvs.NewDecoder()
@@ -283,6 +311,25 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 		return nil, fmt.Errorf("发送 SetEncodings：%w", err)
 	}
 	return s, nil
+}
+
+// SendMediaConfiguration 发送已构造好的 0x1c 消息，不记录内容。
+func (s *Session) SendMediaConfiguration(msg []byte) error {
+	if !s.info.Accepts(0x1c) {
+		return errors.New("服务端不接受媒体流协商 0x1c")
+	}
+	return s.send(msg)
+}
+
+// ResendEncodings 重发高性能会话的 SetEncodings（1010 在首位）。Apple 的查看器在每次收到应答后重发同一列表。
+func (s *Session) ResendEncodings() error {
+	if !s.hp {
+		return errors.New("只有高性能会话可以重发 SetEncodings")
+	}
+	if err := s.send(buildSetEncodingsHP()); err != nil {
+		return fmt.Errorf("发送 SetEncodings：%w", err)
+	}
+	return nil
 }
 
 func (s *Session) send(msg []byte) error {
@@ -358,14 +405,26 @@ func buildSetPixelFormat() []byte {
 	}
 }
 
-func buildSetEncodings(adaptive bool) []byte {
+// buildSetEncodingsHP 是高性能会话的列表：1010 在首位，其余同标准模式的非 Adaptive 列表。
+func buildSetEncodingsHP() []byte {
+	return buildEncodingList(append([]int32{encMedia}, baseEncodings(false)...))
+}
+
+func baseEncodings(adaptive bool) []int32 {
 	encodings := []int32{encRaw, encCursorPos, encDisplayInfo, encRekey, encCursorImage, encLayout,
 		encVendorKeysym, encKeyboardSrc, encDesktopSize, encLastRect}
 	if adaptive {
 		// Mac 取列表里第一个画面编码；zlib 仍保留作无损编码。
 		encodings = append(encodings, encAdaptive)
 	}
-	encodings = append(encodings, encZlib)
+	return append(encodings, encZlib)
+}
+
+func buildSetEncodings(adaptive bool) []byte {
+	return buildEncodingList(baseEncodings(adaptive))
+}
+
+func buildEncodingList(encodings []int32) []byte {
 	msg := make([]byte, 4, 4+4*len(encodings))
 	msg[0] = 2
 	binary.BigEndian.PutUint16(msg[2:], uint16(len(encodings)))
@@ -512,6 +571,15 @@ loop:
 		if err != nil {
 			return err
 		}
+		if s.hp {
+			var done bool
+			if done, err = s.readHPRect(rect, u); done {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		switch rect.encoding {
 		case encRaw, encZlib:
 			if err := s.readPixels(rect, u); err != nil {
@@ -551,6 +619,50 @@ loop:
 		return s.arm()
 	}
 	return nil
+}
+
+// readHPRect 处理高性能会话里的画面矩形和 1010 矩形；handled 为假表示交给通用分支。
+func (s *Session) readHPRect(rect rectHeader, u *Update) (handled bool, err error) {
+	switch rect.encoding {
+	case encMedia:
+		var b [2]byte
+		if _, err := io.ReadFull(s.br, b[:]); err != nil {
+			return true, fmt.Errorf("读取 1010 长度：%w", noEOF(err))
+		}
+		// u16 长度最大 65535，天然不超过 64 KiB 上限。
+		body := make([]byte, binary.BigEndian.Uint16(b[:]))
+		if _, err := io.ReadFull(s.br, body); err != nil {
+			return true, fmt.Errorf("读取 1010 正文：%w", noEOF(err))
+		}
+		reply, err := hpmedia.ParseReply(body)
+		if err != nil {
+			return true, err
+		}
+		u.Media = append(u.Media, reply)
+		return true, nil
+	case encRaw:
+		if rect.w > maxDimension || rect.h > maxDimension {
+			return true, fmt.Errorf("矩形 Raw 尺寸 %d×%d 超出范围", rect.w, rect.h)
+		}
+		if err := discard(s.br, int64(rect.w)*int64(rect.h)*4); err != nil {
+			return true, fmt.Errorf("跳过 Raw 矩形：%w", err)
+		}
+		return true, nil
+	case encZlib, encZRLE, encAdaptive:
+		var b [4]byte
+		if _, err := io.ReadFull(s.br, b[:]); err != nil {
+			return true, fmt.Errorf("读取画面矩形长度：%w", noEOF(err))
+		}
+		n := binary.BigEndian.Uint32(b[:])
+		if n > maxZlibBody {
+			return true, fmt.Errorf("画面矩形正文长度 %d 超过上限 %d", n, maxZlibBody)
+		}
+		if err := discard(s.br, int64(n)); err != nil {
+			return true, fmt.Errorf("跳过画面矩形：%w", err)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // readAdaptive 读取一个 0x3f3 矩形并交给解码器画到共享帧缓冲上。
@@ -755,6 +867,9 @@ func layoutScale(displays []Display, current uint32) float64 {
 func (s *Session) arm() error {
 	b := s.Framebuffer().Bounds()
 	w, h := uint16(b.Dx()), uint16(b.Dy())
+	if s.hp {
+		return s.armHP()
+	}
 	auto := make([]byte, 16)
 	auto[0] = 0x09
 	binary.BigEndian.PutUint16(auto[2:], 1)
@@ -767,6 +882,31 @@ func (s *Session) arm() error {
 	req[0] = 0x03
 	binary.BigEndian.PutUint16(req[6:], w)
 	binary.BigEndian.PutUint16(req[8:], h)
+	if err := s.send(req); err != nil {
+		return fmt.Errorf("发送 FramebufferUpdateRequest：%w", err)
+	}
+	return nil
+}
+
+// armHP 是高性能会话的 arm：先 SetPixelFormat，再以 1 秒间隔 arm 一个像素并轮询一个像素。
+// 画面走媒体流，RFB 只留一个像素的请求，让 Mac 不持有对已变化显示器的旧请求。
+func (s *Session) armHP() error {
+	if err := s.send(buildSetPixelFormat()); err != nil {
+		return fmt.Errorf("发送 SetPixelFormat：%w", err)
+	}
+	auto := make([]byte, 16)
+	auto[0] = 0x09
+	binary.BigEndian.PutUint16(auto[2:], 1)
+	binary.BigEndian.PutUint32(auto[4:], 1_000_000)
+	binary.BigEndian.PutUint16(auto[12:], 1)
+	binary.BigEndian.PutUint16(auto[14:], 1)
+	if err := s.send(auto); err != nil {
+		return fmt.Errorf("发送 AutoFrameBufferUpdate：%w", err)
+	}
+	req := make([]byte, 10)
+	req[0], req[1] = 0x03, 1
+	binary.BigEndian.PutUint16(req[6:], 1)
+	binary.BigEndian.PutUint16(req[8:], 1)
 	if err := s.send(req); err != nil {
 		return fmt.Errorf("发送 FramebufferUpdateRequest：%w", err)
 	}

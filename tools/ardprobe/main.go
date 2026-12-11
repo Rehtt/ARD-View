@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rehtt/ard/internal/auth/rsa1"
+	"github.com/rehtt/ard/internal/hpmedia"
 	"github.com/rehtt/ard/internal/rfb"
 	"github.com/rehtt/ard/internal/session"
 	"golang.org/x/term"
@@ -45,6 +46,9 @@ func run() (err error) {
 		return nil
 	})
 	adaptive := flag.Bool("adaptive", false, "请求 Adaptive（0x3f3）有损画面（需要 -snapshot）")
+	hp := flag.Bool("hp", false, "协商高性能模式并探测 UDP+SRTP 视频包是否通过认证（需要 -user，与 -snapshot 互斥）")
+	hpCodec := flag.String("hp-codec", "h264", "-hp 的视频编码：hevc 或 h264")
+	hpWait := flag.Duration("hp-wait", 20*time.Second, "-hp 的总时长上限")
 	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
 	if *adaptive && *snapshot == "" {
@@ -52,6 +56,12 @@ func run() (err error) {
 	}
 	if click != nil && *snapshot == "" {
 		return errors.New("-click 必须同时指定 -snapshot")
+	}
+	if *hp && (*user == "" || *snapshot != "" || *adaptive || click != nil) {
+		return errors.New("-hp 需要 -user，且不能与 -snapshot、-adaptive、-click 同用")
+	}
+	if *hp && *hpWait <= 0 {
+		return errors.New("-hp-wait 必须大于零")
 	}
 	if *host == "" {
 		return errors.New("必须指定 -host")
@@ -95,6 +105,9 @@ func run() (err error) {
 	}
 	if err := conn.SetDeadline(deadline); err != nil {
 		return fmt.Errorf("设置握手超时：%w", err)
+	}
+	if *hp {
+		return probeHP(conn, *user, *hpCodec, *hpWait)
 	}
 	if *snapshot != "" {
 		password, err := readPassword()
@@ -347,4 +360,38 @@ func readPassword() (string, error) {
 	}
 	defer clear(password)
 	return string(password), nil
+}
+
+// probeHP 登录后协商高性能模式，探测视频包能否通过 SRTP 认证。
+func probeHP(conn net.Conn, user, codecName string, wait time.Duration) error {
+	var codec hpmedia.Codec
+	switch codecName {
+	case "h264":
+		codec = hpmedia.H264
+	case "hevc":
+		codec = hpmedia.HEVC
+	default:
+		return errors.New("-hp-codec 只能是 hevc 或 h264")
+	}
+	remote, err := hpRemoteIP(conn)
+	if err != nil {
+		return err
+	}
+	password, err := readPassword()
+	if err != nil {
+		return err
+	}
+	sess, err := session.ConnectWith(conn, user, password, session.Options{HighPerformance: true})
+	if err != nil {
+		return err
+	}
+	// 登录用的截止时间到此为止，之后由 -hp-wait 管总时长（留出余量，由 runHP 主动中断）。
+	if err := conn.SetDeadline(time.Now().Add(wait + 5*time.Second)); err != nil {
+		return err
+	}
+	return runHP(hpIO{
+		read:       sess.ReadUpdate,
+		sendConfig: sess.SendMediaConfiguration,
+		interrupt:  func() { _ = conn.SetDeadline(time.Now()) },
+	}, hpOptions{codec: codec, wait: wait, remoteIP: remote, passRTP: 30}, os.Stdout)
 }

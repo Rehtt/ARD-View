@@ -264,6 +264,16 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
   - 由此推断：EasyTier 直连这条路能承载媒体流，iss 收不到包是 iss 自己的问题，"链路不稳所以不做"的理由不成立。
   - 前提条件更新：Mac 必须是 EasyTier 节点，客户端必须连 Mac 的虚拟 IP，不能走子网代理。
   - 上面"暂不做"的决定需要按 zDesk 的使用体验重新评估。
+- **决定（2026-12-11）：用户试用 zDesk 后决定做原型。** 范围：一块虚拟显示器、整屏单 tile。暂不做四条带、两块屏、跟随窗口缩放和 FFmpeg DLL 打包。
+- 原型进度：
+  - 第 1 步（61dd0ca）：`internal/hpmedia` 构造 0x1c offer、解析 1010 回复。音视频 offer blob 和 Apple 协商器的抓包逐字节一致。
+  - 第 2a 步（dc525a0）：SRTP/SRTCP。接收用 `pion/srtp` v3.1.3，另按 SSRC 拒收乱序到达的旧包。发送 SRTCP 时 pion 的索引从 1 开始，和 Mac 不符，改用标准库 AES-CTR 加 HMAC-SHA1。两者都与 zDesk 独立实现的测试向量一致。
+  - 第 2b 步（6dc21af）：会话的高性能模式。依次发 0x1d 开场虚拟显示器、把 1010 放在首位的 SetEncodings；每次收到布局时先发 SetPixelFormat，再 arm 1 像素，间隔 1 s；RFB 画面矩形按长度跳过。另加 `ardprobe -hp`：布局和端口公告都到齐后，先绑 UDP 再发一个 offer，每秒发 SRTCP RR，首包前每 500 ms 发 PLI。
+  - **第 2 步真机验收通过（2026-12-11，H.264，连 Mac 的 EasyTier 虚拟 IP）**：
+    - 虚拟显示器布局 3840×2160。message 1 公告的端口是 5900/5901。Mac 接受了 offer。
+    - 首个视频 RTP 在发出 offer 后 219 ms 到达，PT 123。
+    - 视频 31 个包、音频 5 个包全部通过 SRTP 认证，0 失败。
+  - 下一步：H.264 拆包（FU-A、单 NAL、类型 18 的 avcC 参数集），把码流写成 Annex B 文件，用 FFmpeg 命令行解出第一帧。
 
 ## 5. 风险
 
