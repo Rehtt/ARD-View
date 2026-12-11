@@ -28,7 +28,12 @@ func loadOrSkip(t *testing.T) {
 	}
 }
 
-func TestDecodeRanges(t *testing.T) {
+func TestDecodeRanges(t *testing.T) { testDecodeRanges(t, false) }
+
+// TestDecodeRangesHW 用 D3D11VA 硬解；设备不可用或驱动不支持这条流时跳过。
+func TestDecodeRangesHW(t *testing.T) { testDecodeRanges(t, true) }
+
+func testDecodeRanges(t *testing.T, hw bool) {
 	loadOrSkip(t)
 	for _, name := range []string{"tv", "pc"} {
 		t.Run(name, func(t *testing.T) {
@@ -36,13 +41,20 @@ func TestDecodeRanges(t *testing.T) {
 			if len(units) != 5 {
 				t.Fatalf("访问单元数 = %d，应为 5", len(units))
 			}
-			d, err := NewH264()
+			newDec := NewH264
+			if hw {
+				newDec = NewH264HW
+			}
+			d, err := newDec()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer d.Close()
+			if e := d.HWError(); hw && e != "" {
+				t.Skip("硬解不可用：", e)
+			}
 			var last *image.RGBA
-			frames := 0
+			frames, hwFrames := 0, 0
 			for _, u := range units {
 				img, err := d.Decode(u)
 				if err != nil {
@@ -51,7 +63,13 @@ func TestDecodeRanges(t *testing.T) {
 				if img != nil {
 					frames++
 					last = img
+					if d.Info().HW {
+						hwFrames++
+					}
 				}
+			}
+			if hw && hwFrames == 0 {
+				t.Skipf("驱动未对这条流启用硬解（帧格式 %s）", d.Info().PixFmt)
 			}
 			if frames != 5 {
 				t.Fatalf("帧数 = %d，应为 5", frames)
@@ -80,8 +98,14 @@ func TestDecodeRanges(t *testing.T) {
 }
 
 func TestCloseAndGarbage(t *testing.T) {
+	for name, newDec := range map[string]func() (*H264, error){"软解": NewH264, "硬解": NewH264HW} {
+		t.Run(name, func(t *testing.T) { testCloseAndGarbage(t, newDec) })
+	}
+}
+
+func testCloseAndGarbage(t *testing.T, newDec func() (*H264, error)) {
 	loadOrSkip(t)
-	d, err := NewH264()
+	d, err := newDec()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -54,7 +54,7 @@ type videoDecoder interface {
 
 // newVideoDecoder 创建解码器。失败时错误已说明需要哪些 DLL。
 var newVideoDecoder = func() (videoDecoder, error) {
-	d, err := decode.NewH264()
+	d, err := decode.NewH264HW()
 	if err != nil {
 		return nil, err
 	}
@@ -107,11 +107,14 @@ type hpDiag struct {
 	audioFrames, audioErrs, audioLost, audioBufMs atomic.Uint64
 	mu                                            sync.Mutex
 	lastErr                                       string
+	method                                        string // 解码方式文字，空表示不显示
 	audioErr                                      string
 }
 
-func shortErr(err error) string {
-	text := []rune(err.Error())
+func shortErr(err error) string { return shortText(err.Error()) }
+
+func shortText(s string) string {
+	text := []rune(s)
 	if len(text) > 80 {
 		text = text[:80]
 	}
@@ -136,6 +139,38 @@ func (d *hpDiag) lastAudioError() string {
 	return d.audioErr
 }
 
+func (d *hpDiag) setMethod(m string) {
+	d.mu.Lock()
+	d.method = m
+	d.mu.Unlock()
+}
+
+func (d *hpDiag) decodeMethod() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.method
+}
+
+// hwInfoer 是可选接口：解码器能报告硬解状态时，诊断里显示解码方式。
+type hwInfoer interface {
+	Info() decode.FrameInfo
+	HWError() string
+}
+
+// methodText 在解码 goroutine 里调用（Info 由它更新）。
+func methodText(h hwInfoer) string {
+	info := h.Info()
+	switch {
+	case info.HW:
+		return "解码 d3d11va/" + info.PixFmt
+	case h.HWError() != "":
+		return "解码 软件（硬解不可用：" + shortText(h.HWError()) + "）"
+	case info.PixFmt != "":
+		return "解码 软件/" + info.PixFmt
+	}
+	return ""
+}
+
 func (d *hpDiag) lastError() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -152,6 +187,9 @@ func diagText(st hpstream.Stats, d *hpDiag) string {
 		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.AudioRTP, st.AudioAuthFail,
 		d.audioFrames.Load(), d.audioErrs.Load(), d.audioLost.Load(), d.audioBufMs.Load(), st.Units, st.Lost, st.Overflow,
 		d.calls.Load(), d.images.Load(), d.errs.Load())
+	if m := d.decodeMethod(); m != "" {
+		s += " · " + m
+	}
 	if e := d.lastError(); e != "" {
 		s += " · 错误：" + e
 	}
@@ -1111,11 +1149,15 @@ func App(dial Dialer, store Store) func() {
 					}
 				}
 				diag := a.hpDiag
+				hwi, _ := dec.(hwInfoer)
 				go func() {
 					defer dec.Close()
 					for unit := range src.Video() {
 						diag.calls.Add(1)
 						img, err := dec.Decode(hpmedia.AnnexB(unit))
+						if hwi != nil {
+							diag.setMethod(methodText(hwi))
+						}
 						if err != nil {
 							diag.errs.Add(1)
 							diag.setErr(err)

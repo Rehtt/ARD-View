@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/rehtt/ard/decode"
 	"github.com/rehtt/ard/internal/hpmedia"
 	"github.com/rehtt/ard/internal/hpstream"
 	"github.com/rehtt/ard/internal/profiles"
@@ -92,7 +93,17 @@ func (d *fakeDecoder) count() int {
 	return d.calls
 }
 
-func useDecoder(t *testing.T, d *fakeDecoder, err error) *atomic.Int32 {
+// hwFakeDecoder 额外实现 Info/HWError，模拟能报告硬解状态的解码器。
+type hwFakeDecoder struct {
+	fakeDecoder
+	info  decode.FrameInfo
+	hwErr string
+}
+
+func (d *hwFakeDecoder) Info() decode.FrameInfo { return d.info }
+func (d *hwFakeDecoder) HWError() string        { return d.hwErr }
+
+func useDecoder(t *testing.T, d videoDecoder, err error) *atomic.Int32 {
 	t.Helper()
 	var made atomic.Int32
 	old := newVideoDecoder
@@ -126,7 +137,7 @@ func connectHPStats(t *testing.T, dec *fakeDecoder, st *hpstream.Stats) (*ui.Tes
 }
 
 // connectHPWith 用指定设备建立高性能会话，同时返回假 store。
-func connectHPWith(t *testing.T, dec *fakeDecoder, st *hpstream.Stats, p profiles.Profile) (*ui.Tester, *hpRemote, dialCall, *fakeStore) {
+func connectHPWith(t *testing.T, dec videoDecoder, st *hpstream.Stats, p profiles.Profile) (*ui.Tester, *hpRemote, dialCall, *fakeStore) {
 	t.Helper()
 	useDecoder(t, dec, nil)
 	store := newFakeStore(p)
@@ -194,6 +205,40 @@ func TestHPDiagnosticLine(t *testing.T) {
 	until(t, tt, "诊断行", func() bool {
 		return tt.HasText("HP：已应答 · 布局 0×0 · offer 0/应答 0 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9（RTP 8，认证失败 1）· 声音 0/0/0 缓冲 0ms · 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
 	})
+}
+
+func TestHPDiagnosticDecodeMethod(t *testing.T) {
+	cases := []struct {
+		name string
+		dec  *hwFakeDecoder
+		want string
+	}{
+		{"硬解", &hwFakeDecoder{info: decode.FrameInfo{HW: true, PixFmt: "nv12"}}, "解码 d3d11va/nv12"},
+		{"软解", &hwFakeDecoder{info: decode.FrameInfo{PixFmt: "yuv420p"}}, "解码 软件/yuv420p"},
+		{"设备失败", &hwFakeDecoder{info: decode.FrameInfo{PixFmt: "yuv420p"}, hwErr: "无设备"}, "解码 软件（硬解不可用：无设备）"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.dec.w, c.dec.h = 64, 48
+			tt, r, _, _ := connectHPWith(t, c.dec, nil, hpProfile())
+			defer tt.Close()
+			toggleDebug(t, tt)
+			r.video <- hpmedia.AccessUnit{{0x65, 1}}
+			until(t, tt, "解码方式", func() bool { return tt.HasText(c.want) })
+		})
+	}
+}
+
+func TestHPDiagnosticNoMethodWithoutInfo(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48}
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	toggleDebug(t, tt)
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "解码 1/1/0", func() bool { return tt.HasText("解码 1/1/0") })
+	if tt.HasText("解码 软件") || tt.HasText("d3d11va") {
+		t.Fatal("假解码器不应显示解码方式")
+	}
 }
 
 func TestHPDecodeErrorRequestsKeyframe(t *testing.T) {
