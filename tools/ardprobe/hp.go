@@ -215,6 +215,10 @@ type hpOptions struct {
 	passRTP  uint64 // 视频 RTP 认证成功多少个就提前结束；开了 dumpPath 时不用
 	dumpPath string // 非空时把 H.264 码流写成 Annex B 文件（只支持 h264）
 	dumpMax  int    // 写满多少帧提前结束
+	// 非空时把音频 RTP 的解密负载写入文件（u16 大端长度 + 负载），并打印格式统计；含系统声音。
+	audioDumpPath string
+	audioMax      int       // 写满多少个单元提前结束
+	rand          io.Reader // 测试用：为 nil 时用 crypto/rand
 }
 
 // lockedWriter 让多个 goroutine 安全共用一个输出。
@@ -250,7 +254,11 @@ func hpVerdict(flow *hpFlow, videoRTPOK, videoDatagrams uint64) (ok bool, reason
 // runHP 完成一次高性能协商探测，总时长不超过 opts.wait。
 func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 	out = &lockedWriter{w: out}
-	offers, err := hpmedia.NewOffers(opts.codec, 1, rand.Reader)
+	rnd := opts.rand
+	if rnd == nil {
+		rnd = rand.Reader
+	}
+	offers, err := hpmedia.NewOffers(opts.codec, 1, rnd)
 	if err != nil {
 		return err
 	}
@@ -258,6 +266,14 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 	defer cancel()
 	var offerAt atomic.Int64
 	var dump *h264Dump
+	var adump *audioDump
+	// 所有开着的 dump 都满了才结束；只开音频时视频不再用 passRTP 提前结束。
+	var pending atomic.Int32
+	finish := func() {
+		if pending.Add(-1) <= 0 {
+			cancel()
+		}
+	}
 	if opts.dumpPath != "" {
 		if opts.codec != hpmedia.H264 {
 			return errors.New("-hp-dump 只支持 h264")
@@ -272,7 +288,21 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 			}
 		}()
 		dump = &h264Dump{w: f, out: out, depack: hpmedia.NewH264Depacketizer(), limit: opts.dumpMax,
-			offerAt: &offerAt, wantKey: new(atomic.Bool), done: cancel}
+			offerAt: &offerAt, wantKey: new(atomic.Bool), done: finish}
+		pending.Add(1)
+	}
+	if opts.audioDumpPath != "" {
+		f, createErr := os.Create(opts.audioDumpPath)
+		if createErr != nil {
+			return fmt.Errorf("创建 %s：%w", opts.audioDumpPath, createErr)
+		}
+		defer func() {
+			if cerr := f.Close(); cerr != nil && err == nil {
+				err = fmt.Errorf("关闭 %s：%w", opts.audioDumpPath, cerr)
+			}
+		}()
+		adump = &audioDump{w: f, limit: opts.audioMax, done: finish}
+		pending.Add(1)
 	}
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -330,7 +360,9 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 				if l == video && dump != nil {
 					dump.wantKey = &l.wantKey
 					onPacket = dump.packet
-				} else if l == video {
+				} else if l == audio && adump != nil {
+					onPacket = adump.packet
+				} else if l == video && adump == nil {
 					onRTP = func(total uint64) {
 						if total >= opts.passRTP {
 							cancel()
@@ -378,9 +410,19 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 			return fmt.Errorf("写 %s：%w", opts.dumpPath, dump.writeErr)
 		}
 	}
+	if adump != nil {
+		adump.stats.report(out)
+		_, _ = fmt.Fprintf(out, "音频：写入 %d 字节 到 %s\n", adump.written, opts.audioDumpPath)
+		if adump.writeErr != nil {
+			return fmt.Errorf("写 %s：%w", opts.audioDumpPath, adump.writeErr)
+		}
+	}
 	ok, reason := hpVerdict(flow, rtpOK, datagrams)
 	if ok && dump != nil && dump.frames == 0 {
 		ok, reason = false, "有视频包但没拼出完整帧"
+	}
+	if ok && adump != nil && adump.stats.units == 0 {
+		ok, reason = false, "没收到音频 RTP"
 	}
 	if !ok {
 		return errors.New(reason)

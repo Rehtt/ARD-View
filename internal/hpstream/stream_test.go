@@ -696,3 +696,47 @@ func TestResizeConcurrentWithFeed(t *testing.T) {
 	}
 	<-done
 }
+
+// 音频腿认证 SRTP：合法包计 AudioRTP，篡改包计 AudioAuthFail，换 SSRC 后继续计数。
+func TestAudioLegAuth(t *testing.T) {
+	h := newHarness(t)
+	h.begin()
+	ak := h.s.offers.AudioKeys()
+	enc, err := srtp.CreateContext(ak.ServerToViewer[:32], ak.ServerToViewer[32:], srtp.ProtectionProfileAes256CmHmacSha1_80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(h.mac.audio)}
+	send := func(ssrc uint32, seq uint16, tamper bool) {
+		hdr := &rtp.Header{Version: 2, PayloadType: 101, SequenceNumber: seq, Timestamp: uint32(seq) * 480, SSRC: ssrc}
+		raw, err := hdr.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkt, err := enc.EncryptRTP(nil, append(raw, 1, 2, 3, 4, 5, 6), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tamper {
+			pkt[len(pkt)-1] ^= 0xff
+		}
+		if _, err := h.mac.out.WriteToUDP(pkt, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seq := uint16(1); seq <= 3; seq++ {
+		send(0x1111, seq, false)
+	}
+	send(0x1111, 4, true)
+	waitFor(t, "音频计数", func() bool {
+		st := h.s.Stats()
+		return st.AudioRTP == 3 && st.AudioAuthFail == 1 && st.AudioDatagrams == 4
+	})
+	// 换 SSRC 后继续计数。
+	send(0x2222, 1, false)
+	send(0x2222, 2, false)
+	waitFor(t, "换 SSRC 后计数", func() bool {
+		st := h.s.Stats()
+		return st.AudioRTP == 5 && st.AudioAuthFail == 1
+	})
+}

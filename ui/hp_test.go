@@ -52,7 +52,7 @@ func (r *hpRemote) HPStats() (hpstream.Stats, bool) {
 	if st := r.stats.Load(); st != nil {
 		return *st, true
 	}
-	return hpstream.Stats{Stage: "已应答", Datagrams: 7, Foreign: 1, AuthFail: 2, RTP: 4, AudioDatagrams: 9, Units: 3, Lost: 5, Overflow: 6}, true
+	return hpstream.Stats{Stage: "已应答", Datagrams: 7, Foreign: 1, AuthFail: 2, RTP: 4, AudioDatagrams: 9, AudioRTP: 8, AudioAuthFail: 1, Units: 3, Lost: 5, Overflow: 6}, true
 }
 
 // Close 与真实 Conn 一致：关闭后 Video channel 也关闭。
@@ -172,7 +172,7 @@ func TestHPDiagnosticLine(t *testing.T) {
 	r.video <- hpmedia.AccessUnit{{0x41, 0}}
 	r.video <- hpmedia.AccessUnit{{0x65, 1}}
 	until(t, tt, "诊断行", func() bool {
-		return tt.HasText("HP：已应答 · 布局 0×0 · offer 0/应答 0 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9 · 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
+		return tt.HasText("HP：已应答 · 布局 0×0 · offer 0/应答 0 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9（RTP 8，认证失败 1）· 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
 	})
 }
 

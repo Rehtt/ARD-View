@@ -51,6 +51,8 @@ func run() (err error) {
 	hpWait := flag.Duration("hp-wait", 20*time.Second, "-hp 的总时长上限")
 	hpDump := flag.String("hp-dump", "", "把 H.264 视频码流写成 Annex B 文件（需要 -hp，只支持 -hp-codec h264）")
 	hpFrames := flag.Int("hp-frames", 60, "-hp-dump 写满多少帧就结束")
+	hpAudioDump := flag.String("hp-audio-dump", "", "把音频 RTP 解密负载按 u16 大端长度+负载写入文件并打印格式统计（需要 -hp）。含 Mac 的系统声音，建议放在 build/ 下，不要提交")
+	hpAudioUnits := flag.Int("hp-audio-units", 500, "-hp-audio-dump 收满多少个单元就结束（约 100 个/秒）")
 	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
 	if *adaptive && *snapshot == "" {
@@ -66,6 +68,9 @@ func run() (err error) {
 		return errors.New("-hp-wait 必须大于零")
 	}
 	if err := checkDump(*hp, *hpDump, *hpCodec, *hpFrames); err != nil {
+		return err
+	}
+	if err := checkAudioDump(*hp, *hpAudioDump, *hpAudioUnits); err != nil {
 		return err
 	}
 	if *host == "" {
@@ -112,7 +117,7 @@ func run() (err error) {
 		return fmt.Errorf("设置握手超时：%w", err)
 	}
 	if *hp {
-		return probeHP(conn, *user, *hpCodec, *hpWait, *hpDump, *hpFrames)
+		return probeHP(conn, *user, *hpCodec, *hpWait, *hpDump, *hpFrames, *hpAudioDump, *hpAudioUnits)
 	}
 	if *snapshot != "" {
 		password, err := readPassword()
@@ -368,7 +373,7 @@ func readPassword() (string, error) {
 }
 
 // probeHP 登录后协商高性能模式，探测视频包能否通过 SRTP 认证。
-func probeHP(conn net.Conn, user, codecName string, wait time.Duration, dumpPath string, dumpMax int) error {
+func probeHP(conn net.Conn, user, codecName string, wait time.Duration, dumpPath string, dumpMax int, audioPath string, audioMax int) error {
 	var codec hpmedia.Codec
 	switch codecName {
 	case "h264":
@@ -398,5 +403,5 @@ func probeHP(conn net.Conn, user, codecName string, wait time.Duration, dumpPath
 		read:       sess.ReadUpdate,
 		sendConfig: sess.SendMediaConfiguration,
 		interrupt:  func() { _ = conn.SetDeadline(time.Now()) },
-	}, hpOptions{codec: codec, wait: wait, remoteIP: remote, passRTP: 30, dumpPath: dumpPath, dumpMax: dumpMax}, os.Stdout)
+	}, hpOptions{codec: codec, wait: wait, remoteIP: remote, passRTP: 30, dumpPath: dumpPath, dumpMax: dumpMax, audioDumpPath: audioPath, audioMax: audioMax}, os.Stdout)
 }

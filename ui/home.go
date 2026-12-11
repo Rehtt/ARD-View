@@ -105,8 +105,8 @@ func diagText(st hpstream.Stats, d *hpDiag) string {
 	if st.Resizes > 0 {
 		resize = fmt.Sprintf(" · 调整 %d 次", st.Resizes)
 	}
-	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
-		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.Units, st.Lost, st.Overflow,
+	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d（RTP %d，认证失败 %d）· 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
+		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.AudioRTP, st.AudioAuthFail, st.Units, st.Lost, st.Overflow,
 		d.calls.Load(), d.images.Load(), d.errs.Load())
 	if e := d.lastError(); e != "" {
 		s += " · 错误：" + e

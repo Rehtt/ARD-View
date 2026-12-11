@@ -33,6 +33,8 @@ type Stats struct {
 	AuthFail       uint64 // 视频腿 RTP 认证失败数（含过旧）
 	Units          uint64 // 成功投递进 Video channel 的访问单元数
 	AudioDatagrams uint64 // 音频腿数据报数
+	AudioRTP       uint64 // 音频腿认证成功的 RTP 包数
+	AudioAuthFail  uint64 // 音频腿 RTP 认证失败数（含过旧）
 	RTP            uint64 // 视频腿认证成功的 RTP 包数
 	Lost           uint64 // 拆包器报告的丢包次数
 	Overflow       uint64 // 队列溢出次数
@@ -75,7 +77,7 @@ func (e ErrMacRefused) Error() string {
 type leg struct {
 	name string
 	conn *net.UDPConn
-	recv *hpmedia.Receiver // 只有视频腿认证 RTP；音频腿只保活，丢弃数据
+	recv *hpmedia.Receiver // 两条腿都认证 RTP；音频负载暂时丢弃
 	send *hpmedia.Sender
 	ssrc uint32
 	dest netip.AddrPort
@@ -124,6 +126,7 @@ type Stream struct {
 	stage                                      atomic.Int32
 	offerSent                                  atomic.Bool
 	datagrams, foreign, authFail, units, audio atomic.Uint64
+	audioRTP, audioAuthFail                    atomic.Uint64
 }
 
 // advance 把协商阶段单调推进到 st。
@@ -164,6 +167,7 @@ func (s *Stream) Stats() Stats {
 		Stage: stageNames[s.stage.Load()], Offered: s.offerSent.Load(),
 		Datagrams: s.datagrams.Load(), Foreign: s.foreign.Load(), AuthFail: s.authFail.Load(),
 		Units: s.units.Load(), AudioDatagrams: s.audio.Load(),
+		AudioRTP: s.audioRTP.Load(), AudioAuthFail: s.audioAuthFail.Load(),
 		RTP: s.rtp.Load(), Lost: s.lost.Load(), Overflow: s.overflow.Load(), Bytes: s.bytes.Load(), KeyReqs: s.keyReqs.Load(),
 		Offers: s.offerCount.Load(), Answers: s.answerCount.Load(), Resizes: s.resizes.Load(),
 		LayoutW: int(s.layoutW.Load()), LayoutH: int(s.layoutH.Load()),
@@ -305,7 +309,7 @@ func (s *Stream) start() error {
 	}
 	// 先绑定端口，再发 offer：Mac 收到 offer 后立刻开始发包。
 	ak, vk := s.offers.AudioKeys(), s.offers.VideoKeys()
-	audio, err := s.newLeg("音频", s.audioPort, ak.ServerToViewer, ak.ViewerToServer, s.offers.AudioSSRC(), false)
+	audio, err := s.newLeg("音频", s.audioPort, ak.ServerToViewer, ak.ViewerToServer, s.offers.AudioSSRC(), true)
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -368,16 +372,28 @@ func (s *Stream) newLeg(name string, port uint16, recvKey, sendKey [46]byte, ssr
 	return l, nil
 }
 
-// audioLoop 只读并丢弃音频数据报，保持 socket 的接收缓冲不堆积。
+// audioLoop 读音频腿：过滤来源地址、认证 RTP 并计数，负载暂时丢弃（解码在后续步骤）。
 func (s *Stream) audioLoop(l *leg) {
 	buf := make([]byte, 64<<10)
 	for {
-		n, _, err := l.conn.ReadFromUDPAddrPort(buf)
+		n, from, err := l.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return
 		}
 		s.bytes.Add(uint64(n))
 		s.audio.Add(1)
+		if from.Addr().Unmap() != s.remote {
+			continue
+		}
+		data := buf[:n]
+		if hpmedia.IsRTCP(data) {
+			continue
+		}
+		if _, _, err := l.recv.RTP(data); err != nil {
+			s.audioAuthFail.Add(1)
+			continue
+		}
+		s.audioRTP.Add(1)
 	}
 }
 
