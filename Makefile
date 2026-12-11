@@ -1,6 +1,6 @@
 export CGO_ENABLED := 0
 
-.PHONY: test lint build-windows build build-probe package
+.PHONY: test lint build-windows build build-probe package ffmpeg
 
 test:
 	go test ./...
@@ -21,3 +21,6 @@ build-probe:
 
 package:
 	go tool mygo build -platform windows/amd64 -skip-installer -o build/package
+
+ffmpeg:
+	bash tools/ffmpeg/build.sh

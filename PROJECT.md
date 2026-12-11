@@ -298,15 +298,14 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
     - PLI 的 media SSRC 改为最近一个视频 RTP 的 SSRC；高性能会话的鼠标坐标按 Mac 最近一次布局换算。
     - 分辨率跟随窗口：画面元素尺寸变化后防抖 800 ms，按 元素尺寸×DPI（对齐 8，640×480–3840×2160）再发动态 0x1d；按上次请求的尺寸去重（Mac 可能截小）。真机通过。
     - 待做：高性能会话的显示器按钮（切换后是否要重新 offer 未验证），2x（像素≠点）时的指针坐标单位。
-  - 4a 临时用 BtbN 的 FFmpeg n8.1.4 lgpl-shared 构建（avutil-60、swresample-6、swscale-9、avcodec-62），四个 DLL 共约 110 MB，其中 avcodec 占 93 MB。
-  - **待办：自编译 FFmpeg（等 4b 真机跑通后再做）。** 用户要求包含音频、HEVC 和硬件解码。
-    - 源码固定在 8.1，保持主版本和结构体布局不变，绑定代码不用改。
-    - 用 mingw-w64 交叉编译，`--disable-everything` 后只开需要的组件：
-      - 视频：h264、hevc 的 decoder 和 parser，以及 `d3d11va` 和 `h264_d3d11va`、`hevc_d3d11va` 两个 hwaccel。UHD 630 上 4:2:0 能硬解，4:4:4 仍走软解。
-      - 音频：aac decoder，Mac 发 AAC-ELD。要先确认 FFmpeg 原生 aac 解码器能解 Mac 的 ELD 流，特别是带 LD-SBR 时；解不了再另想办法，不用 libfdk-aac。
-      - 库：avcodec、avutil、swscale，加上用于重采样的 swresample。不要 avformat、avdevice、avfilter、programs、network 和 autodetect。
-    - 不开 `--enable-gpl`、`--enable-version3`，许可证保持 LGPL 2.1+。分发时附许可证文本、源码获取方式和 configure 参数。
-    - 工具链和源码由用户安装和下载，或者用户明确让 Claude 去做。
+  - 4a 起先用 BtbN 的 FFmpeg n8.1.4 lgpl-shared 构建（avutil-60、swresample-6、swscale-9、avcodec-62），四个 DLL 共约 110 MB，其中 avcodec 占 93 MB。
+  - **自编译 FFmpeg（2026-12-11 编译通过，待真机验证）。** 用户要求包含音频、HEVC 和硬件解码。
+    - 脚本 `tools/ffmpeg/build.sh`（`make ffmpeg`）：源码 8.1.4（`https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz`，sha256 写在脚本里，需先放到 `build/ffmpeg-dl/`），脚本不联网。主版本和 BtbN 构建相同，绑定代码不用改。
+    - 本机没装工具链时用 podman 的 `archlinux` 容器编译：容器内 `pacman -S gcc mingw-w64-gcc nasm make diffutils`（configure 需要本机 gcc），挂载仓库后运行脚本。
+    - `--disable-everything` 后只开：h264、hevc、aac 的 decoder 和 parser；`d3d11va`、`dxva2` 以及 `h264/hevc` 的 `d3d11va`、`d3d11va2`、`dxva2` hwaccel（走 hw_device_ctx 时用的是 `*_d3d11va2`）。库只有 avcodec、avutil、swscale、swresample。
+    - `--disable-autodetect` 会关掉 w32threads，必须显式 `--enable-w32threads`。mingw-w64 gcc 是 posix 线程模型，会隐式依赖 `libwinpthread-1.dll`，用 `--extra-libs=-l:libwinpthread.a` 静态链接；libgcc 用 `-static-libgcc`。
+    - 不开 `--enable-gpl`、`--enable-version3`，许可证 LGPL 2.1+。分发包 `build/ffmpeg-dist/` 附 `COPYING.LGPLv2.1`、`COPYING.MinGW-w64-runtime.txt`（winpthreads）和 `FFMPEG-BUILD.txt`（源码地址、sha256、编译器、configure 参数）。
+    - 结果：四个 DLL 共 7.5 MB（avcodec 4.2 MB），只依赖系统 DLL 和彼此；`decode.test.exe` 的 H.264 和 AAC 测试在新 DLL 上通过。UHD 630 上 4:2:0 能硬解，4:4:4 仍走软解（硬解尚未接入）。
     - 音频（真机通过，声音正常）：RTP 负载是裸 AAC-ELD 访问单元（无 AU-header，zDesk 实测），ASC `F8 E6 50 00`（48 kHz 立体声 480 采样/帧，无 SBR）。BtbN 构建的原生 aac 解码器能按此 ASC 打开。播放用 winmm waveOut（8×20 ms 块，预缓冲 60 ms，超过 200 ms 丢最旧的追帧，欠载不补静音）。音画同步不做。离线工具：`ardprobe -hp-audio-dump` 抓包、`aacstat` 统计解码结果。
 
 ## 5. 风险
