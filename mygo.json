@@ -2,5 +2,7 @@
   "name": "ARD Viewer",
   "identifier": "com.rehtt.ard",
   "version": "0.1.0",
-  "main": "./cmd/ard"
+  "copyright": "© 2026 Rehtt",
+  "main": "./cmd/ard",
+  "resourcesExclude": ["icon.png", "icon-dev.png"]
 }

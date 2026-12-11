@@ -1,6 +1,6 @@
 export CGO_ENABLED := 0
 
-.PHONY: test lint build-windows build build-probe
+.PHONY: test lint build-windows build build-probe package
 
 test:
 	go test ./...
@@ -18,3 +18,6 @@ build:
 build-probe:
 	GOOS=linux GOARCH=amd64 go build -o build/ardprobe ./tools/ardprobe
 	GOOS=windows GOARCH=amd64 go build -o build/ardprobe.exe ./tools/ardprobe
+
+package:
+	go tool mygo build -platform windows/amd64 -skip-installer -o build/package
