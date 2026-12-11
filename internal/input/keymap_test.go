@@ -88,3 +88,44 @@ func TestIsModifier(t *testing.T) {
 		}
 	}
 }
+
+func TestKeysymShift(t *testing.T) {
+	cases := []struct {
+		name   string
+		usage  uint16
+		normal uint32
+		shift  uint32
+	}{
+		{"A", 0x04, 'a', 'A'}, {"Z", 0x1d, 'z', 'Z'},
+		{"1", 0x1e, '1', '!'}, {"2", 0x1f, '2', '@'}, {"3", 0x20, '3', '#'}, {"4", 0x21, '4', '$'},
+		{"5", 0x22, '5', '%'}, {"6", 0x23, '6', '^'}, {"7", 0x24, '7', '&'}, {"8", 0x25, '8', '*'},
+		{"9", 0x26, '9', '('}, {"0", 0x27, '0', ')'},
+		{"-", 0x2d, '-', '_'}, {"=", 0x2e, '=', '+'}, {"[", 0x2f, '[', '{'}, {"]", 0x30, ']', '}'},
+		{"\\", 0x31, '\\', '|'}, {";", 0x33, ';', ':'}, {"'", 0x34, '\'', '"'}, {"`", 0x35, '`', '~'},
+		{",", 0x36, ',', '<'}, {".", 0x37, '.', '>'}, {"/", 0x38, '/', '?'},
+		{"ISO <", 0x64, '<', '>'},
+		// 非字符键不受 Shift 影响。
+		{"F1", 0x3a, 0xffbe, 0xffbe}, {"右方向", 0x4f, 0xff53, 0xff53}, {"回车", 0x28, 0xff0d, 0xff0d},
+		{"空格", 0x2c, ' ', ' '}, {"小键盘1", 0x59, 0xffb1, 0xffb1}, {"左Shift", 0xe1, 0xffe1, 0xffe1},
+	}
+	for _, tc := range cases {
+		if got, ok := KeysymShift(tc.usage, PresetMac, false); !ok || got != tc.normal {
+			t.Errorf("%s 不带 Shift：得到 %#x,%v，期望 %#x", tc.name, got, ok, tc.normal)
+		}
+		if got, ok := KeysymShift(tc.usage, PresetMac, true); !ok || got != tc.shift {
+			t.Errorf("%s 带 Shift：得到 %#x,%v，期望 %#x", tc.name, got, ok, tc.shift)
+		}
+	}
+	for _, p := range []Preset{PresetMac, PresetPC} {
+		for u := uint16(0); u <= 0xff; u++ {
+			want, wok := Keysym(u, p)
+			got, ok := KeysymShift(u, p, false)
+			if got != want || ok != wok {
+				t.Errorf("usage %#x：shift=false 应等同 Keysym", u)
+			}
+			if _, ok := KeysymShift(u, p, true); ok != wok {
+				t.Errorf("usage %#x：Shift 不应改变是否已知", u)
+			}
+		}
+	}
+}

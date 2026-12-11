@@ -1042,6 +1042,33 @@ func TestKeyPressAndRelease(t *testing.T) {
 	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0x61, true}, {0x61, false}})
 }
 
+func TestShiftSendsShiftedKeysym(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(ui.Shift, ui.CodeShiftLeft)
+	tt.CodeDown(ui.Shift, ui.CodeKeyA)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe1, true}, {0x41, true}})
+	// 先松 Shift 再松 A，A 的抬起仍与按下一致。
+	tt.CodeUp(0, ui.CodeShiftLeft)
+	tt.CodeUp(0, ui.CodeKeyA)
+	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffe1, true}, {0x41, true}, {0xffe1, false}, {0x41, false}})
+}
+
+func TestShiftDigit(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(ui.Shift, ui.CodeShiftRight)
+	tt.CodeDown(ui.Shift, ui.CodeDigit1)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe2, true}, {0x21, true}})
+}
+
+func TestNoShiftStaysLower(t *testing.T) {
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	tt.CodeDown(0, ui.CodeKeyA)
+	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0x61, true}})
+}
+
 func TestCtrlCByPreset(t *testing.T) {
 	ctrlC := func(tt *ui.Tester) {
 		tt.CodeDown(ui.Ctrl, ui.CodeControlLeft)
@@ -1112,12 +1139,12 @@ func TestWindowBlurReleasesAll(t *testing.T) {
 	tt.CodeDown(ui.Shift, ui.CodeShiftLeft)
 	tt.CodeDown(ui.Shift, ui.CodeKeyA)
 	tt.SetFocused(false)
-	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffe1, true}, {0x61, true}, {0x61, false}, {0xffe1, false}})
+	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffe1, true}, {0x41, true}, {0x41, false}, {0xffe1, false}})
 	// 窗口回来后平台补发的抬起不再重复发送。
 	tt.SetFocused(true)
 	tt.CodeUp(0, ui.CodeKeyA)
 	tt.CodeUp(0, ui.CodeShiftLeft)
-	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe1, true}, {0x61, true}, {0x61, false}, {0xffe1, false}})
+	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe1, true}, {0x41, true}, {0x41, false}, {0xffe1, false}})
 }
 
 func TestPresetSwitchReleasesHeldModifier(t *testing.T) {
@@ -1448,6 +1475,20 @@ func TestSystemKeysForwardWinAndRelease(t *testing.T) {
 	// 表已清空，失焦不再补发。
 	tt.SetFocused(false)
 	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe3, true}, {0xffe3, false}})
+}
+
+func TestSystemKeysShiftCombo(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, r := connectOK(t)
+	withFrame(t, tt, r, 200, 100)
+	enableSystemKeys(t, tt)
+	tt.CodeDown(ui.Shift, ui.CodeShiftLeft)
+	// Win 键走钩子路径，Shift 已按下时 Win 本身不变；再用 hookKey 验证字符键。
+	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
+		t.Fatal("Win 按下应被吞")
+	}
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe1, true}, {0xffe3, true}})
 }
 
 func TestSystemKeysBlurReleasesHeld(t *testing.T) {

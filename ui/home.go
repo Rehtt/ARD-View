@@ -344,7 +344,7 @@ func (a *activeSession) hookKey(usage uint16, down bool) {
 		}
 		return
 	}
-	keysym, ok := input.Keysym(usage, a.preset.Peek())
+	keysym, ok := input.KeysymShift(usage, a.preset.Peek(), a.shiftHeld())
 	if !ok {
 		return
 	}
@@ -353,6 +353,14 @@ func (a *activeSession) hookKey(usage uint16, down bool) {
 	}
 	a.queue.Key(keysym, true)
 	a.keys[usage] = keysym
+}
+
+// shiftHeld 报告左或右 Shift 当前是否按住。Mac 端修饰键跟随 keysym，
+// 按住 Shift 时字符键要发带 Shift 的 keysym。
+func (a *activeSession) shiftHeld() bool {
+	_, l := a.keys[0xe1]
+	_, r := a.keys[0xe5]
+	return l || r
 }
 
 // ready 报告会话能不能接收被拦截的按键：未关闭、窗口激活、画面有焦点、已有帧。
@@ -1372,7 +1380,7 @@ func (a *activeSession) presetButton(onChange func(toPC bool)) {
 func (a *activeSession) bindKeyboard(img ui.Element) {
 	img.OnKey(func(ev ui.KeyEvent) bool {
 		usage := uint16(ev.Code)
-		keysym, ok := input.Keysym(usage, a.preset.Peek())
+		keysym, ok := input.KeysymShift(usage, a.preset.Peek(), a.shiftHeld())
 		if !ok {
 			return false
 		}

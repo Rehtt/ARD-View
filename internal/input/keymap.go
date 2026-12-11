@@ -21,7 +21,9 @@ const (
 )
 
 // Keysym 返回 USB HID usage（键盘页 0x07）对应的 X11 keysym，未知键返回 0, false。
-// 字符键按不带 Shift 的美式布局给出，Shift 作为单独的修饰键发送。
+// 字符键按不带 Shift 的美式布局给出。
+// Mac 端的修饰键跟随 keysym：大写字母、符号的 keysym 自带 Shift，
+// 按住 Shift 时若仍发小写 keysym，Shift 会被丢掉。需要带 Shift 的字符时用 KeysymShift。
 func Keysym(usage uint16, p Preset) (uint32, bool) {
 	u := uint32(usage)
 	switch {
@@ -61,6 +63,32 @@ func Keysym(usage uint16, p Preset) (uint32, bool) {
 		return win[1], true
 	}
 	return 0, false
+}
+
+// KeysymShift 与 Keysym 相同，但 shift 为真时字符键按美式布局给出 Shift 后的字符
+// （A–Z、数字行符号、标点），其余键不变。
+func KeysymShift(usage uint16, p Preset, shift bool) (uint32, bool) {
+	ks, ok := Keysym(usage, p)
+	if !ok || !shift {
+		return ks, ok
+	}
+	switch {
+	case usage >= 0x04 && usage <= 0x1d: // a–z → A–Z
+		return ks - 0x20, true
+	case usage >= 0x1e && usage <= 0x27: // 1–9、0
+		return uint32("!@#$%^&*()"[usage-0x1e]), true
+	}
+	if s, ok := shiftedPunct[usage]; ok {
+		return s, true
+	}
+	return ks, true
+}
+
+// shiftedPunct 是标点键按住 Shift 后的字符。
+var shiftedPunct = map[uint16]uint32{
+	0x2d: '_', 0x2e: '+', 0x2f: '{', 0x30: '}', 0x31: '|',
+	0x33: ':', 0x34: '"', 0x35: '~', 0x36: '<', 0x37: '>', 0x38: '?',
+	0x64: '>',
 }
 
 // IsModifier 报告 usage 是否修饰键（Ctrl、Shift、Alt、Win，左右），释放时修饰键排在后面。
