@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -64,7 +65,8 @@ type activeSession struct {
 
 	stats       *ui.Signal[statsText]
 	frameCount  int
-	lastBytes   uint64 // 上一次统计时的累计字节数
+	lastBytes   uint64    // 上一次统计时的累计字节数
+	startedAt   time.Time // 会话开始时间（c.Now()）
 	cancelStats func()
 
 	queue   *input.Queue            // 鼠标事件发送队列，由独立 goroutine 发送
@@ -241,11 +243,11 @@ func (a *activeSession) close() {
 	}
 }
 
-// statsText 是最近一次统计的三项文字，空串表示还没有统计值。
-type statsText struct{ fps, latency, speed string }
+// statsText 是最近一次统计的五项文字，空串表示还没有统计值。
+type statsText struct{ fps, latency, speed, duration, memory string }
 
 // showStats 是顶栏统计项的显示开关，属于 App，断开重连后保持。
-type showStats struct{ fps, latency, speed *ui.Signal[bool] }
+type showStats struct{ fps, latency, speed, duration, memory *ui.Signal[bool] }
 
 // headerText 拼出顶栏文字：隐藏的项连同前面的分隔符一起省略。
 func headerText(info string, st statsText, show showStats) string {
@@ -263,6 +265,12 @@ func headerText(info string, st statsText, show showStats) string {
 	if show.speed.Get() {
 		b.WriteString(" · " + st.speed)
 	}
+	if show.duration.Get() {
+		b.WriteString(" · " + st.duration)
+	}
+	if show.memory.Get() {
+		b.WriteString(" · " + st.memory)
+	}
 	return b.String()
 }
 
@@ -276,7 +284,52 @@ func formatSpeed(n uint64) string {
 	return fmt.Sprintf("网速 %.1f MB/s", float64(n)/(1024*1024))
 }
 
+// formatDuration 把连接时长按整秒向下取整：不足 1 小时为 MM:SS，否则为 H:MM:SS。
+func formatDuration(d time.Duration) string {
+	sec := int64(d / time.Second)
+	if sec < 0 {
+		sec = 0
+	}
+	if sec < 3600 {
+		return fmt.Sprintf("时长 %02d:%02d", sec/60, sec%60)
+	}
+	return fmt.Sprintf("时长 %d:%02d:%02d", sec/3600, sec%3600/60, sec%60)
+}
+
+// formatMemory 用 1024 进制显示字节数，B 为整数，其余一位小数。
+func formatMemory(n uint64) string {
+	switch {
+	case n < 1<<10:
+		return fmt.Sprintf("内存 %d B", n)
+	case n < 1<<20:
+		return fmt.Sprintf("内存 %.1f KB", float64(n)/(1<<10))
+	case n < 1<<30:
+		return fmt.Sprintf("内存 %.1f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("内存 %.1f GB", float64(n)/(1<<30))
+}
+
+// memoryUsage 返回本进程中 Go 运行时当前占用的内存：向操作系统申请的总量减去已归还的部分。
+// 只覆盖 Go 堆和运行时，不含显卡驱动、系统 UI 库在 Go 之外分配的内存。
+// 不用 runtime.ReadMemStats（会 stop-the-world）。测试中替换它。
+var memoryUsage = func() uint64 {
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+	}
+	metrics.Read(samples)
+	if samples[0].Value.Kind() != metrics.KindUint64 || samples[1].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	total, released := samples[0].Value.Uint64(), samples[1].Value.Uint64()
+	if released > total {
+		return 0
+	}
+	return total - released
+}
+
 func (a *activeSession) startStats(c *ui.Context) {
+	a.startedAt = c.Now()
 	a.lastBytes, _ = a.remote.BytesRead()
 	var tick func()
 	tick = func() {
@@ -297,9 +350,11 @@ func (a *activeSession) startStats(c *ui.Context) {
 			a.lastBytes = n
 		}
 		a.stats.Set(statsText{
-			fps:     fmt.Sprintf("%d 帧/秒", a.frameCount),
-			latency: "延迟 " + latency,
-			speed:   speed,
+			fps:      fmt.Sprintf("%d 帧/秒", a.frameCount),
+			latency:  "延迟 " + latency,
+			speed:    speed,
+			duration: formatDuration(c.Now().Sub(a.startedAt)),
+			memory:   formatMemory(memoryUsage()),
 		})
 		a.frameCount = 0
 		a.cancelStats = c.After(time.Second, tick)
@@ -319,6 +374,8 @@ func (a *activeSession) statsMenuButton(show showStats) {
 		toggle("帧率", show.fps)
 		toggle("延迟", show.latency)
 		toggle("网速", show.speed)
+		toggle("时长", show.duration)
+		toggle("内存", show.memory)
 	})
 }
 
@@ -474,7 +531,7 @@ func App(dial Dialer, store Store) func() {
 		connecting := ui.NewSignal(false)
 		current := ui.NewSignal[*activeSession](nil)
 		activeID := "" // 当前会话的设备 ID，只在主线程访问
-		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed)}
+		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory)}
 		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
 		systemKeys := ui.NewSignal(false)
 		wantKeys := settings.SystemKeys // 偏好为开：第一次进入会话时在主线程安装钩子
@@ -547,7 +604,8 @@ func App(dial Dialer, store Store) func() {
 		// 统计项显示开关变化时保存（首次运行是初始值，不保存）。
 		firstShow := true
 		ui.Effect(func() {
-			st := profiles.Settings{ShowFPS: show.fps.Get(), ShowLatency: show.latency.Get(), ShowSpeed: show.speed.Get()}
+			st := profiles.Settings{ShowFPS: show.fps.Get(), ShowLatency: show.latency.Get(), ShowSpeed: show.speed.Get(),
+				ShowDuration: show.duration.Get(), ShowMemory: show.memory.Get()}
 			if firstShow {
 				firstShow = false
 				return

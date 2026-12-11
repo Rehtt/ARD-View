@@ -18,7 +18,7 @@ func TestLoadMissing(t *testing.T) {
 	if len(d.Profiles) != 0 {
 		t.Fatalf("profiles = %v", d.Profiles)
 	}
-	if d.Settings != (Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, SystemKeys: false}) {
+	if d.Settings != (Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, ShowDuration: true, ShowMemory: true, SystemKeys: false}) {
 		t.Fatalf("settings = %+v", d.Settings)
 	}
 }
@@ -31,7 +31,7 @@ func TestRoundTrip(t *testing.T) {
 				LastUsed: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 			{ID: "b", Host: "10.0.0.1"},
 		},
-		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, SystemKeys: true},
+		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, ShowDuration: false, ShowMemory: true, SystemKeys: true},
 	}
 	if err := Save(path, in); err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestJSONKeys(t *testing.T) {
 		!p.LastUsed.Equal(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)) {
 		t.Fatalf("profile = %+v", p)
 	}
-	if d.Settings != (Settings{ShowFPS: false, ShowLatency: false, ShowSpeed: true, SystemKeys: true}) {
+	if d.Settings != (Settings{ShowFPS: false, ShowLatency: false, ShowSpeed: true, ShowDuration: true, ShowMemory: true, SystemKeys: true}) {
 		t.Fatalf("settings = %+v", d.Settings)
 	}
 }
@@ -210,5 +210,28 @@ func TestNoPasswordField(t *testing.T) {
 	s := strings.ReplaceAll(strings.ToLower(string(raw)), "savepassword", "")
 	if strings.Contains(s, "password") {
 		t.Fatalf("出现 password 字段:\n%s", raw)
+	}
+}
+
+func TestOldSettingsGetDurationMemoryDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	js := `{"version":1,"profiles":[],"settings":{"showFps":false,"showLatency":true,"showSpeed":false,"systemKeys":true}}`
+	if err := os.WriteFile(path, []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Settings{ShowLatency: true, ShowDuration: true, ShowMemory: true, SystemKeys: true}
+	if d.Settings != want {
+		t.Fatalf("settings = %+v，期望 %+v", d.Settings, want)
+	}
+	if err := Save(path, d); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := Load(path)
+	if err != nil || d2.Settings != want {
+		t.Fatalf("往返后 %+v, %v", d2.Settings, err)
 	}
 }

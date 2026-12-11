@@ -38,15 +38,17 @@ type Profile struct {
 
 // Settings 是全局偏好。
 type Settings struct {
-	ShowFPS     bool `json:"showFps"`
-	ShowLatency bool `json:"showLatency"`
-	ShowSpeed   bool `json:"showSpeed"`
-	SystemKeys  bool `json:"systemKeys"`
+	ShowFPS      bool `json:"showFps"`
+	ShowLatency  bool `json:"showLatency"`
+	ShowSpeed    bool `json:"showSpeed"`
+	ShowDuration bool `json:"showDuration"`
+	ShowMemory   bool `json:"showMemory"`
+	SystemKeys   bool `json:"systemKeys"`
 }
 
-// DefaultSettings 返回默认偏好：三项统计都显示，系统键关闭。
+// DefaultSettings 返回默认偏好：五项统计都显示，系统键关闭。
 func DefaultSettings() Settings {
-	return Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true}
+	return Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, ShowDuration: true, ShowMemory: true}
 }
 
 // Data 是配置文件的全部内容。

@@ -359,6 +359,9 @@ func setupWith(t *testing.T, st *fakeStore) (tt *ui.Tester, dialed chan dialCall
 		dialed <- dialCall{host, user, password, port, opts.Adaptive}
 		return (<-reply)()
 	}
+	oldMem := memoryUsage
+	memoryUsage = func() uint64 { return 12*1024*1024 + 512*1024 }
+	t.Cleanup(func() { memoryUsage = oldMem })
 	tt = ui.NewTester(App(dial, st), 480, 640)
 	return tt, dialed, reply
 }
@@ -663,28 +666,28 @@ func TestSessionStats(t *testing.T) {
 		t.Fatalf("首秒内不应有帧率，实际：%q", tt.Texts())
 	}
 	nextTick()
-	checkHeader("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 --")
+	checkHeader("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 -- · 时长 00:01 · 内存 12.5 MB")
 
 	remote.setRTT(3400*time.Microsecond, true)
 	for width := 16; width <= 18; width++ {
 		withFrame(t, tt, remote, width, 12)
 	}
 	nextTick()
-	checkHeader("测试Mac 18×12 · 3 帧/秒 · 延迟 3 ms · 网速 --")
+	checkHeader("测试Mac 18×12 · 3 帧/秒 · 延迟 3 ms · 网速 -- · 时长 00:02 · 内存 12.5 MB")
 
 	remote.setRTT(500*time.Microsecond, true)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 <1 ms · 网速 --")
+	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 <1 ms · 网速 -- · 时长 00:03 · 内存 12.5 MB")
 	remote.setRTT(3500*time.Microsecond, true)
 	// 在主线程取帧前连续发布两次，只有最后一次会交给 Bitmap.Update。
 	update := session.Update{Rects: []image.Rectangle{remote.fb.Rect}}
 	remote.updates <- update
 	sendUpdate(tt, remote, update)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 1 帧/秒 · 延迟 4 ms · 网速 --")
+	checkHeader("测试Mac 18×12 · 1 帧/秒 · 延迟 4 ms · 网速 -- · 时长 00:04 · 内存 12.5 MB")
 	remote.setRTT(0, false)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 -- · 网速 --")
+	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 -- · 网速 -- · 时长 00:05 · 内存 12.5 MB")
 
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
@@ -1176,16 +1179,17 @@ func TestSessionSpeedAndToggles(t *testing.T) {
 	tt.Advance(900 * time.Millisecond) // 与 TestSessionStats 一致，先越过初始的其它定时器
 	add(500)
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 500 B/s")
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 500 B/s · 时长 00:01 · 内存 12.5 MB")
 	add(1536)
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 1.5 KB/s")
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 1.5 KB/s · 时长 00:02 · 内存 12.5 MB")
 	add(3 * 1024 * 1024)
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 3.0 MB/s")
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 3.0 MB/s · 时长 00:03 · 内存 12.5 MB")
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 0 B/s")
+	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 0 B/s · 时长 00:04 · 内存 12.5 MB")
 
+	const mem = " · 内存 12.5 MB"
 	toggle := func(label string, wantChecked map[string]bool) {
 		t.Helper()
 		if err := tt.Click("状态"); err != nil {
@@ -1204,13 +1208,13 @@ func TestSessionSpeedAndToggles(t *testing.T) {
 			t.Fatal("切换后画面应有焦点")
 		}
 	}
-	toggle("帧率", map[string]bool{"帧率": true, "延迟": true, "网速": true})
-	check("测试Mac 8×6 · 延迟 -- · 网速 0 B/s")
+	toggle("帧率", map[string]bool{"帧率": true, "延迟": true, "网速": true, "时长": true, "内存": true})
+	check("测试Mac 8×6 · 延迟 -- · 网速 0 B/s · 时长 00:04" + mem)
 	toggle("延迟", map[string]bool{"帧率": false, "延迟": true, "网速": true})
 	toggle("网速", map[string]bool{"帧率": false, "延迟": false, "网速": true})
-	check("测试Mac 8×6")
+	check("测试Mac 8×6 · 时长 00:04" + mem)
 	toggle("网速", map[string]bool{"帧率": false, "延迟": false, "网速": false})
-	check("测试Mac 8×6 · 网速 0 B/s")
+	check("测试Mac 8×6 · 网速 0 B/s · 时长 00:04" + mem)
 
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
@@ -1240,7 +1244,7 @@ func TestStatsTogglesSurviveReconnect(t *testing.T) {
 	}
 	connect()
 	tt.Advance(time.Second)
-	if !tt.HasExactText("测试Mac 8×6 · 延迟 -- · 网速 --") || tt.HasText("帧/秒") {
+	if !tt.HasExactText("测试Mac 8×6 · 延迟 -- · 网速 -- · 时长 00:01 · 内存 12.5 MB") || tt.HasText("帧/秒") {
 		t.Fatalf("开关应保持，实际：%q", tt.Texts())
 	}
 }
@@ -1793,6 +1797,8 @@ func TestDisplaySelect(t *testing.T) {
 	if err := tt.ChooseMenuItem("显示器 2（1280×800）"); err != nil {
 		t.Fatal(err)
 	}
+	// 等发送 goroutine 取走这一次，否则会被下一次选择覆盖。
+	until(t, tt, "第二次 SetDisplay", func() bool { return len(r.displaySent()) >= 2 })
 	sendUpdate(tt, r, session.Update{Layout: twoDisplays(4)})
 	if _, checked = displayItems(t, tt); !slices.Equal(checked, []bool{false, true, false}) {
 		t.Fatalf("布局回来后勾选 = %v", checked)
@@ -1801,7 +1807,7 @@ func TestDisplaySelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, tt, "SetDisplay 全部", func() bool { return len(r.displaySent()) >= 3 })
-	if got := r.displaySent(); got[2] != (displayCall{true, 0}) {
+	if got := r.displaySent(); !slices.Equal(got, []displayCall{{false, 4}, {false, 4}, {true, 0}}) {
 		t.Fatalf("SetDisplay = %v", got)
 	}
 	sendUpdate(tt, r, session.Update{Layout: twoDisplays(0xffffffff)})
@@ -2235,7 +2241,7 @@ func TestStatsTogglesSaved(t *testing.T) {
 
 func TestSettingsInitialFromStore(t *testing.T) {
 	st := newFakeStore(devProfile())
-	st.data.Settings = profiles.Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false}
+	st.data.Settings = profiles.Settings{ShowFPS: false, ShowLatency: true}
 	tt, dialed, reply := setupWith(t, st)
 	connectCard(t, tt, dialed, reply, "mac.local")
 	tt.Advance(time.Second)
@@ -2314,5 +2320,116 @@ func TestCleanupFlushesLastSave(t *testing.T) {
 	d, ok := st.last()
 	if !ok || len(d.Profiles) != 1 {
 		t.Fatalf("退出前应写出最后的数据，实际 %+v %v", d, ok)
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "时长 00:00"},
+		{999 * time.Millisecond, "时长 00:00"},
+		{59 * time.Second, "时长 00:59"},
+		{65 * time.Second, "时长 01:05"},
+		{3599 * time.Second, "时长 59:59"},
+		{3600 * time.Second, "时长 1:00:00"},
+		{3723 * time.Second, "时长 1:02:03"},
+		{36000 * time.Second, "时长 10:00:00"},
+	} {
+		if got := formatDuration(c.d); got != c.want {
+			t.Errorf("formatDuration(%v) = %q，期望 %q", c.d, got, c.want)
+		}
+	}
+}
+
+func TestFormatMemory(t *testing.T) {
+	for _, c := range []struct {
+		n    uint64
+		want string
+	}{
+		{0, "内存 0 B"},
+		{1023, "内存 1023 B"},
+		{1024, "内存 1.0 KB"},
+		{1024*1024 - 1, "内存 1024.0 KB"},
+		{1024 * 1024, "内存 1.0 MB"},
+		{12*1024*1024 + 512*1024, "内存 12.5 MB"},
+		{1024*1024*1024 - 1, "内存 1024.0 MB"},
+		{1024 * 1024 * 1024, "内存 1.0 GB"},
+	} {
+		if got := formatMemory(c.n); got != c.want {
+			t.Errorf("formatMemory(%d) = %q，期望 %q", c.n, got, c.want)
+		}
+	}
+}
+
+func TestSessionDurationAdvances(t *testing.T) {
+	tt, _ := connectOK(t)
+	defer tt.Close()
+	// 统计定时器每秒触发一次，时长从 start 起按整秒计；Advance 会依次运行途中到期的定时器。
+	for _, c := range []struct {
+		step time.Duration
+		want string
+	}{
+		{59 * time.Second, "时长 00:59"},
+		{6 * time.Second, "时长 01:05"},
+		{3658 * time.Second, "时长 1:02:03"},
+	} {
+		tt.Advance(c.step)
+		if !tt.HasText(c.want) {
+			t.Fatalf("期望含 %q，实际：%q", c.want, tt.Texts())
+		}
+	}
+}
+
+func TestDurationMemoryToggles(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	connectCard(t, tt, dialed, reply, "mac.local")
+	tt.Advance(time.Second)
+	if !tt.HasText("时长 00:01") || !tt.HasText("内存 12.5 MB") {
+		t.Fatalf("默认应显示时长和内存，实际：%q", tt.Texts())
+	}
+	if err := tt.Click("状态"); err != nil {
+		t.Fatal(err)
+	}
+	got := menuChecked(t, tt)
+	if !got["时长"] || !got["内存"] {
+		t.Fatalf("菜单勾选 %v", got)
+	}
+	if err := tt.ChooseMenuItem("时长"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("时长") || !tt.HasText("内存 12.5 MB") {
+		t.Fatalf("隐藏时长后，实际：%q", tt.Texts())
+	}
+	d := untilSaved(t, tt, st, "保存时长", func(d profiles.Data) bool { return !d.Settings.ShowDuration })
+	if !d.Settings.ShowMemory || !d.Settings.ShowFPS {
+		t.Fatalf("偏好 %+v", d.Settings)
+	}
+	if err := tt.Click("状态"); err != nil {
+		t.Fatal(err)
+	}
+	got = menuChecked(t, tt)
+	if got["时长"] || !got["内存"] {
+		t.Fatalf("菜单勾选 %v", got)
+	}
+	if err := tt.ChooseMenuItem("内存"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("内存") {
+		t.Fatalf("隐藏内存后，实际：%q", tt.Texts())
+	}
+	d = untilSaved(t, tt, st, "保存内存", func(d profiles.Data) bool { return !d.Settings.ShowMemory })
+	tt.Close()
+
+	// 新 App 用保存的偏好启动：时长、内存都隐藏。
+	st2 := newFakeStore(devProfile())
+	st2.data.Settings = d.Settings
+	tt2, dialed2, reply2 := setupWith(t, st2)
+	connectCard(t, tt2, dialed2, reply2, "mac.local")
+	tt2.Advance(time.Second)
+	if !tt2.HasExactText("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 --") {
+		t.Fatalf("实际：%q", tt2.Texts())
 	}
 }
