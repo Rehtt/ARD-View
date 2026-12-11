@@ -296,7 +296,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
     - 首个应答后发一次动态 0x1d（`display_flags=1`、`display_type=4`），请求 1920×1080。Mac 回新布局后，用同一组密钥和 SSRC 按布局尺寸重发 0x1c。端口和 RR 保活不中断。
     - 真机上布局降到 1920×1080，画面持续，鼠标正常。
     - PLI 的 media SSRC 改为最近一个视频 RTP 的 SSRC；高性能会话的鼠标坐标按 Mac 最近一次布局换算。
-    - 待做：分辨率跟随窗口大小，高性能会话的缩放和显示器按钮，2x（像素≠点）时的指针坐标单位。
+    - 分辨率跟随窗口：画面元素尺寸变化后防抖 800 ms，按 元素尺寸×DPI（对齐 8，640×480–3840×2160）再发动态 0x1d；按上次请求的尺寸去重（Mac 可能截小）。真机通过。
+    - 待做：高性能会话的显示器按钮（切换后是否要重新 offer 未验证），2x（像素≠点）时的指针坐标单位。
   - 4a 临时用 BtbN 的 FFmpeg n8.1.4 lgpl-shared 构建（avutil-60、swresample-6、swscale-9、avcodec-62），四个 DLL 共约 110 MB，其中 avcodec 占 93 MB。
   - **待办：自编译 FFmpeg（等 4b 真机跑通后再做）。** 用户要求包含音频、HEVC 和硬件解码。
     - 源码固定在 8.1，保持主版本和结构体布局不变，绑定代码不用改。
@@ -306,7 +307,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
       - 库：avcodec、avutil、swscale，加上用于重采样的 swresample。不要 avformat、avdevice、avfilter、programs、network 和 autodetect。
     - 不开 `--enable-gpl`、`--enable-version3`，许可证保持 LGPL 2.1+。分发时附许可证文本、源码获取方式和 configure 参数。
     - 工具链和源码由用户安装和下载，或者用户明确让 Claude 去做。
-    - 音频的播放（WASAPI 等）、音画同步，以及 Mac 本机在流期间静音这些问题，到时一起设计。
+    - 音频（真机通过，声音正常）：RTP 负载是裸 AAC-ELD 访问单元（无 AU-header，zDesk 实测），ASC `F8 E6 50 00`（48 kHz 立体声 480 采样/帧，无 SBR）。BtbN 构建的原生 aac 解码器能按此 ASC 打开。播放用 winmm waveOut（8×20 ms 块，预缓冲 60 ms，超过 200 ms 丢最旧的追帧，欠载不补静音）。音画同步不做。离线工具：`ardprobe -hp-audio-dump` 抓包、`aacstat` 统计解码结果。
 
 ## 5. 风险
 

@@ -85,6 +85,14 @@ func (c *Conn) Video() <-chan hpmedia.AccessUnit {
 	return c.stream.Video()
 }
 
+// Audio 返回高性能会话的音频单元 channel；标准会话返回 nil。
+func (c *Conn) Audio() <-chan hpstream.AudioUnit {
+	if c.stream == nil {
+		return nil
+	}
+	return c.stream.Audio()
+}
+
 // HPStats 返回高性能会话的媒体流计数；标准会话返回 false。
 func (c *Conn) HPStats() (hpstream.Stats, bool) {
 	if c.stream == nil {

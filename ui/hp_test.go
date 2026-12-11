@@ -172,7 +172,7 @@ func TestHPDiagnosticLine(t *testing.T) {
 	r.video <- hpmedia.AccessUnit{{0x41, 0}}
 	r.video <- hpmedia.AccessUnit{{0x65, 1}}
 	until(t, tt, "诊断行", func() bool {
-		return tt.HasText("HP：已应答 · 布局 0×0 · offer 0/应答 0 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9（RTP 8，认证失败 1）· 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
+		return tt.HasText("HP：已应答 · 布局 0×0 · offer 0/应答 0 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9（RTP 8，认证失败 1）· 声音 0/0/0 缓冲 0ms · 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
 	})
 }
 

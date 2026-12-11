@@ -740,3 +740,103 @@ func TestAudioLegAuth(t *testing.T) {
 		return st.AudioRTP == 5 && st.AudioAuthFail == 1
 	})
 }
+
+// audioSender 返回一个向音频腿发包的函数（PT 可指定）。
+func audioSender(t *testing.T, h *harness) func(pt uint8, ssrc uint32, seq uint16, payload []byte) {
+	t.Helper()
+	ak := h.s.offers.AudioKeys()
+	enc, err := srtp.CreateContext(ak.ServerToViewer[:32], ak.ServerToViewer[32:], srtp.ProtectionProfileAes256CmHmacSha1_80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(h.mac.audio)}
+	return func(pt uint8, ssrc uint32, seq uint16, payload []byte) {
+		hdr := &rtp.Header{Version: 2, PayloadType: pt, SequenceNumber: seq, Timestamp: uint32(seq) * 480, SSRC: ssrc}
+		raw, err := hdr.Marshal()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		pkt, err := enc.EncryptRTP(nil, append(raw, payload...), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := h.mac.out.WriteToUDP(pkt, to); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// PT 101 的负载原样投递；其他 PT 不投递但仍计 AudioRTP。
+func TestAudioDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.begin()
+	send := audioSender(t, h)
+	send(96, 0x1111, 9, []byte{9, 9})
+	send(101, 0x1111, 10, []byte{1, 2, 3})
+	send(101, 0x1111, 11, []byte{4, 5})
+	for _, want := range []struct {
+		seq  uint16
+		data []byte
+	}{{10, []byte{1, 2, 3}}, {11, []byte{4, 5}}} {
+		select {
+		case u := <-h.s.Audio():
+			if u.Seq != want.seq || u.SSRC != 0x1111 || !bytes.Equal(u.Data, want.data) {
+				t.Fatalf("单元不符：%+v", u)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("等音频单元超时")
+		}
+	}
+	waitFor(t, "计数", func() bool { st := h.s.Stats(); return st.AudioRTP == 3 && st.AudioUnits == 2 })
+	select {
+	case u := <-h.s.Audio():
+		t.Fatalf("不应收到：%+v", u)
+	default:
+	}
+}
+
+// 队列满时丢最旧的，接收循环不阻塞，计数溢出。
+func TestAudioOverflowDropsOldest(t *testing.T) {
+	h := newHarness(t)
+	h.begin()
+	send := audioSender(t, h)
+	total := audioQueue + 8
+	for i := 0; i < total; i++ {
+		send(101, 0x1111, uint16(i), []byte{byte(i)})
+	}
+	waitFor(t, "溢出", func() bool { st := h.s.Stats(); return st.AudioUnits == uint64(total) })
+	if st := h.s.Stats(); st.AudioOverflow != 8 {
+		t.Fatalf("AudioOverflow = %d", st.AudioOverflow)
+	}
+	u := <-h.s.Audio()
+	if u.Seq != 8 {
+		t.Fatalf("最旧应为 8，得到 %d", u.Seq)
+	}
+}
+
+func TestAudioClosedOnClose(t *testing.T) {
+	h := newHarness(t)
+	h.begin()
+	_ = h.s.Close()
+	waitFor(t, "channel 关闭", func() bool {
+		select {
+		case _, ok := <-h.s.Audio():
+			return !ok
+		default:
+			return false
+		}
+	})
+}
+
+func TestAudioClosedWithoutFeed(t *testing.T) {
+	s, err := New(Config{Remote: netip.MustParseAddr("127.0.0.1"), SendMedia: func([]byte) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	if _, ok := <-s.Audio(); ok {
+		t.Fatal("应已关闭")
+	}
+}

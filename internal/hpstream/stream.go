@@ -21,6 +21,19 @@ import (
 // videoQueue 是视频访问单元队列的容量。
 const videoQueue = 8
 
+// audioQueue 是音频单元队列的容量。
+const audioQueue = 32
+
+// audioPT 是 Mac 音频 RTP 的负载类型（裸 AAC-ELD 访问单元）。
+const audioPT = 101
+
+// AudioUnit 是一个音频 RTP 包的负载（AAC-ELD 访问单元）。Data 是拷贝，调用方可持有。
+type AudioUnit struct {
+	Seq  uint16
+	SSRC uint32
+	Data []byte
+}
+
 // nalIDR 是 H.264 IDR 切片的 NAL 类型。
 const nalIDR = 5
 
@@ -34,6 +47,8 @@ type Stats struct {
 	Units          uint64 // 成功投递进 Video channel 的访问单元数
 	AudioDatagrams uint64 // 音频腿数据报数
 	AudioRTP       uint64 // 音频腿认证成功的 RTP 包数
+	AudioUnits     uint64 // 成功投递进 Audio channel 的单元数
+	AudioOverflow  uint64 // Audio 队列满、丢掉最旧单元的次数
 	AudioAuthFail  uint64 // 音频腿 RTP 认证失败数（含过旧）
 	RTP            uint64 // 视频腿认证成功的 RTP 包数
 	Lost           uint64 // 拆包器报告的丢包次数
@@ -77,7 +92,7 @@ func (e ErrMacRefused) Error() string {
 type leg struct {
 	name string
 	conn *net.UDPConn
-	recv *hpmedia.Receiver // 两条腿都认证 RTP；音频负载暂时丢弃
+	recv *hpmedia.Receiver // 两条腿都认证 RTP
 	send *hpmedia.Sender
 	ssrc uint32
 	dest netip.AddrPort
@@ -115,6 +130,8 @@ type Stream struct {
 	wg        sync.WaitGroup
 	video     chan hpmedia.AccessUnit
 	videoOnce sync.Once
+	audioCh   chan AudioUnit
+	audioOnce sync.Once
 
 	wantKey                             atomic.Bool
 	lastSSRC                            atomic.Uint64 // 最近一个认证通过的视频 RTP 的 SSRC；高位为 1 表示已知
@@ -127,6 +144,7 @@ type Stream struct {
 	offerSent                                  atomic.Bool
 	datagrams, foreign, authFail, units, audio atomic.Uint64
 	audioRTP, audioAuthFail                    atomic.Uint64
+	audioUnits, audioOverflow                  atomic.Uint64
 }
 
 // advance 把协商阶段单调推进到 st。
@@ -149,11 +167,16 @@ func New(cfg Config) (*Stream, error) {
 	return &Stream{
 		remote: cfg.Remote.Unmap(), cfg: cfg, send: cfg.SendMedia, offers: offers,
 		ctx: ctx, cancel: cancel, video: make(chan hpmedia.AccessUnit, videoQueue),
+		audioCh: make(chan AudioUnit, audioQueue),
 	}, nil
 }
 
 // Video 返回完整访问单元的有界 channel。Close 后、视频接收 goroutine 退出后关闭。
 func (s *Stream) Video() <-chan hpmedia.AccessUnit { return s.video }
+
+// Audio 返回音频单元的有界 channel（只含 PT 101）。队列满时丢最旧的一个再放新的（延迟优先），
+// 计入 AudioOverflow。Close 后、音频接收 goroutine 退出后关闭；没启动过时由 Close 关闭。
+func (s *Stream) Audio() <-chan AudioUnit { return s.audioCh }
 
 // RequestKeyframe 让发送 goroutine 尽快发 PLI（合并，最多每 500 ms 一次）。可从任意 goroutine 调用。
 func (s *Stream) RequestKeyframe() {
@@ -167,7 +190,7 @@ func (s *Stream) Stats() Stats {
 		Stage: stageNames[s.stage.Load()], Offered: s.offerSent.Load(),
 		Datagrams: s.datagrams.Load(), Foreign: s.foreign.Load(), AuthFail: s.authFail.Load(),
 		Units: s.units.Load(), AudioDatagrams: s.audio.Load(),
-		AudioRTP: s.audioRTP.Load(), AudioAuthFail: s.audioAuthFail.Load(),
+		AudioRTP: s.audioRTP.Load(), AudioUnits: s.audioUnits.Load(), AudioOverflow: s.audioOverflow.Load(), AudioAuthFail: s.audioAuthFail.Load(),
 		RTP: s.rtp.Load(), Lost: s.lost.Load(), Overflow: s.overflow.Load(), Bytes: s.bytes.Load(), KeyReqs: s.keyReqs.Load(),
 		Offers: s.offerCount.Load(), Answers: s.answerCount.Load(), Resizes: s.resizes.Load(),
 		LayoutW: int(s.layoutW.Load()), LayoutH: int(s.layoutH.Load()),
@@ -372,8 +395,10 @@ func (s *Stream) newLeg(name string, port uint16, recvKey, sendKey [46]byte, ssr
 	return l, nil
 }
 
-// audioLoop 读音频腿：过滤来源地址、认证 RTP 并计数，负载暂时丢弃（解码在后续步骤）。
+// audioLoop 读音频腿：过滤来源地址、认证 RTP，把 PT 101 的负载拷贝后投递到 Audio channel。
+// 退出时关闭 channel。本 goroutine 是唯一的发送者，所以“满了就丢最旧再放”不会阻塞。
 func (s *Stream) audioLoop(l *leg) {
+	defer s.closeAudio()
 	buf := make([]byte, 64<<10)
 	for {
 		n, from, err := l.conn.ReadFromUDPAddrPort(buf)
@@ -389,11 +414,31 @@ func (s *Stream) audioLoop(l *leg) {
 		if hpmedia.IsRTCP(data) {
 			continue
 		}
-		if _, _, err := l.recv.RTP(data); err != nil {
+		h, payload, err := l.recv.RTP(data)
+		if err != nil {
 			s.audioAuthFail.Add(1)
 			continue
 		}
 		s.audioRTP.Add(1)
+		if h.PayloadType != audioPT || len(payload) == 0 {
+			continue
+		}
+		u := AudioUnit{Seq: h.Sequence, SSRC: h.SSRC, Data: append([]byte(nil), payload...)}
+		for {
+			select {
+			case s.audioCh <- u:
+				s.audioUnits.Add(1)
+			default:
+				// 队列满：丢最旧的一个（消费者可能同时取走，也无妨），再重试。
+				select {
+				case <-s.audioCh:
+					s.audioOverflow.Add(1)
+				default:
+				}
+				continue
+			}
+			break
+		}
 	}
 }
 
@@ -453,6 +498,8 @@ func (s *Stream) videoLoop(l *leg) {
 	}
 }
 
+func (s *Stream) closeAudio() { s.audioOnce.Do(func() { close(s.audioCh) }) }
+
 func (s *Stream) closeVideo() { s.videoOnce.Do(func() { close(s.video) }) }
 
 func hasIDR(u hpmedia.AccessUnit) bool {
@@ -508,6 +555,7 @@ func (s *Stream) Close() error {
 	if len(legs) == 0 {
 		// 没启动过视频 goroutine，由这里关闭 channel（只会有一次：legs 为空且 closed 之后不会再启动）。
 		s.closeVideo()
+		s.closeAudio()
 	}
 	return nil
 }

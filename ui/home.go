@@ -15,6 +15,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/decode"
+	"github.com/rehtt/ard/internal/audioout"
 	"github.com/rehtt/ard/internal/frames"
 	"github.com/rehtt/ard/internal/hpmedia"
 	"github.com/rehtt/ard/internal/hpstream"
@@ -66,6 +67,29 @@ type videoSource interface {
 	RequestKeyframe()
 }
 
+// audioDecoder 是高性能会话用的音频解码器；测试中替换工厂。
+type audioDecoder interface {
+	Decode(unit []byte, dst []int16) ([]int16, error)
+	Close()
+}
+
+// newAudioDecoder 创建 AAC-ELD 解码器。
+var newAudioDecoder = func() (audioDecoder, error) {
+	d, err := decode.NewAACELD()
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// openAudio 打开音频输出；测试中替换。
+var openAudio = func() (audioout.Player, error) { return audioout.Open() }
+
+// audioSource 是高性能会话的 Remote 额外提供的接口：音频单元。
+type audioSource interface {
+	Audio() <-chan hpstream.AudioUnit
+}
+
 // hpStatser 是高性能会话的 Remote 额外提供的接口：媒体流诊断计数。
 type hpStatser interface {
 	HPStats() (hpstream.Stats, bool)
@@ -79,18 +103,37 @@ type hpResizer interface {
 // hpDiag 是解码 goroutine 的计数，解码 goroutine 写、主线程读。
 type hpDiag struct {
 	calls, errs, images atomic.Uint64
-	mu                  sync.Mutex
-	lastErr             string
+	// 音频：解出的帧数、解码错误数、丢包数、播放缓冲（毫秒，每次写入后更新）。
+	audioFrames, audioErrs, audioLost, audioBufMs atomic.Uint64
+	mu                                            sync.Mutex
+	lastErr                                       string
+	audioErr                                      string
 }
 
-func (d *hpDiag) setErr(err error) {
+func shortErr(err error) string {
 	text := []rune(err.Error())
 	if len(text) > 80 {
 		text = text[:80]
 	}
+	return string(text)
+}
+
+func (d *hpDiag) setErr(err error) {
 	d.mu.Lock()
-	d.lastErr = string(text)
+	d.lastErr = shortErr(err)
 	d.mu.Unlock()
+}
+
+func (d *hpDiag) setAudioErr(err error) {
+	d.mu.Lock()
+	d.audioErr = shortErr(err)
+	d.mu.Unlock()
+}
+
+func (d *hpDiag) lastAudioError() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.audioErr
 }
 
 func (d *hpDiag) lastError() string {
@@ -105,11 +148,15 @@ func diagText(st hpstream.Stats, d *hpDiag) string {
 	if st.Resizes > 0 {
 		resize = fmt.Sprintf(" · 调整 %d 次", st.Resizes)
 	}
-	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d（RTP %d，认证失败 %d）· 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
-		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.AudioRTP, st.AudioAuthFail, st.Units, st.Lost, st.Overflow,
+	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d（RTP %d，认证失败 %d）· 声音 %d/%d/%d 缓冲 %dms · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
+		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.AudioRTP, st.AudioAuthFail,
+		d.audioFrames.Load(), d.audioErrs.Load(), d.audioLost.Load(), d.audioBufMs.Load(), st.Units, st.Lost, st.Overflow,
 		d.calls.Load(), d.images.Load(), d.errs.Load())
 	if e := d.lastError(); e != "" {
 		s += " · 错误：" + e
+	}
+	if e := d.lastAudioError(); e != "" {
+		s += " · 音频错误：" + e
 	}
 	return s
 }
@@ -1010,6 +1057,9 @@ func App(dial Dialer, store Store) func() {
 					}
 				}()
 			}
+			if as, ok := r.(audioSource); ok && hp {
+				go runAudio(as.Audio(), a.hpDiag)
+			}
 			go func() {
 				for {
 					u, err := r.ReadUpdate()
@@ -1501,4 +1551,76 @@ func (a *activeSession) releaseAll() {
 		a.queue.Key(a.keys[u], false)
 	}
 	clear(a.keys)
+}
+
+// runAudio 解码并播放音频单元，直到 channel 关闭。解码器或播放器打不开时不影响会话：
+// 记下错误，继续排空 channel（发送端不会阻塞）。丢包只计数，不做插值。
+func runAudio(units <-chan hpstream.AudioUnit, diag *hpDiag) {
+	drain := func() {
+		for range units {
+		}
+	}
+	dec, err := newAudioDecoder()
+	if err != nil {
+		diag.setAudioErr(err)
+		drain()
+		return
+	}
+	player, err := openAudio()
+	if err != nil {
+		diag.setAudioErr(err)
+		dec.Close()
+		drain()
+		return
+	}
+	defer func() {
+		if dec != nil {
+			dec.Close()
+		}
+		_ = player.Close()
+	}()
+	var (
+		pcm      []int16
+		haveLast bool
+		lastSSRC uint32
+		lastSeq  uint16
+	)
+	for u := range units {
+		switch {
+		case !haveLast || u.SSRC != lastSSRC:
+			if haveLast {
+				// 新的流，旧解码器状态无效。
+				if dec != nil {
+					dec.Close()
+					dec = nil
+				}
+				if d, err := newAudioDecoder(); err != nil {
+					diag.setAudioErr(err)
+				} else {
+					dec = d
+				}
+			}
+		case u.Seq != lastSeq+1:
+			if gap := u.Seq - lastSeq - 1; gap < 0x8000 { // 更大的差值是乱序或重复，不算丢包
+				diag.audioLost.Add(uint64(gap))
+			}
+		}
+		haveLast, lastSSRC, lastSeq = true, u.SSRC, u.Seq
+		if dec == nil {
+			continue
+		}
+		out, err := dec.Decode(u.Data, pcm[:0])
+		pcm = out
+		if err != nil {
+			diag.audioErrs.Add(1)
+			diag.setAudioErr(err)
+			continue
+		}
+		if len(out) == 0 {
+			continue
+		}
+		diag.audioFrames.Add(1)
+		player.Write(out)
+		diag.audioBufMs.Store(uint64(player.Buffered() / time.Millisecond))
+	}
 }
