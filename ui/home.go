@@ -106,14 +106,38 @@ func diagText(st hpstream.Stats, d *hpDiag) string {
 }
 
 // refreshDiag 刷新高性能会话的诊断行；标准会话什么也不做。
-func (a *activeSession) refreshDiag() {
+func (a *activeSession) refreshDiag(now time.Time) {
 	if !a.hp {
 		return
 	}
 	if hs, ok := a.remote.(hpStatser); ok {
 		if st, ok := hs.HPStats(); ok {
 			a.diag.Set(diagText(st, a.hpDiag))
+			a.updateHint(st, now)
 		}
+	}
+}
+
+// hpNoUDPTimeout 是 offer 发出后等待第一个 UDP 数据报的时限。
+const hpNoUDPTimeout = 5 * time.Second
+
+const hpNoUDPHint = "offer 发出 5 秒后仍没有收到 Mac 的媒体数据（UDP）。请检查：主机地址是否为 Mac 能回包的地址（经虚拟组网连接时要填 Mac 在虚拟网里的地址）；防火墙是否放行入站 UDP 5900–5901。"
+
+// updateHint 在 offer 发出超过时限仍没有收到任何数据报时给出提示；收到数据报后清除并不再显示。
+func (a *activeSession) updateHint(st hpstream.Stats, now time.Time) {
+	if st.Datagrams > 0 || st.AudioDatagrams > 0 {
+		a.hintDone = true
+		a.hpHint.Set("")
+		return
+	}
+	if a.hintDone || !st.Offered {
+		return
+	}
+	if a.offeredAt.IsZero() {
+		a.offeredAt = now
+	}
+	if now.Sub(a.offeredAt) > hpNoUDPTimeout {
+		a.hpHint.Set(hpNoUDPHint)
 	}
 }
 
@@ -164,6 +188,10 @@ type activeSession struct {
 	hp     bool // 高性能会话：画面来自解码器，不用帧缓冲
 	hpDiag *hpDiag
 	diag   *ui.Signal[string] // 高性能会话的诊断行，空串表示还没有
+
+	hpHint    *ui.Signal[string] // 高性能会话收不到 UDP 的提示，空串表示无
+	offeredAt time.Time          // 第一次看到 offer 已发出的时刻
+	hintDone  bool               // 已收到过数据报，不再提示
 
 	stats       *ui.Signal[statsText]
 	frameCount  int
@@ -433,7 +461,7 @@ var memoryUsage = func() uint64 {
 func (a *activeSession) startStats(c *ui.Context) {
 	a.startedAt = c.Now()
 	a.lastBytes, _ = a.remote.BytesRead()
-	a.refreshDiag()
+	a.refreshDiag(a.startedAt)
 	var tick func()
 	tick = func() {
 		if a.closed {
@@ -460,7 +488,7 @@ func (a *activeSession) startStats(c *ui.Context) {
 			memory:   formatMemory(memoryUsage()),
 		})
 		a.frameCount = 0
-		a.refreshDiag()
+		a.refreshDiag(c.Now())
 		a.cancelStats = c.After(time.Second, tick)
 	}
 	a.cancelStats = c.After(time.Second, tick)
@@ -815,6 +843,7 @@ func App(dial Dialer, store Store) func() {
 				hp:          hp,
 				hpDiag:      &hpDiag{},
 				diag:        ui.NewSignal(""),
+				hpHint:      ui.NewSignal(""),
 				stats:       ui.NewSignal(statsText{}),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
@@ -1135,6 +1164,15 @@ func App(dial Dialer, store Store) func() {
 						}
 						return ""
 					}).Style(s.FontSize(11), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
+				})
+				// 收不到 UDP 的提示，可换行，只在高性能会话显示。
+				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && a.hpHint.Get() != "" }, func() {
+					ui.Text(func() string {
+						if a := current.Get(); a != nil && a.hp {
+							return a.hpHint.Get()
+						}
+						return ""
+					}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
 				})
 				ui.Dynamic(func() {
 					a := current.Peek()

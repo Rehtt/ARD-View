@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/internal/hpmedia"
@@ -22,6 +23,7 @@ type hpRemote struct {
 	video    chan hpmedia.AccessUnit
 	keyReqs  atomic.Int32
 	closeVid sync.Once
+	stats    atomic.Pointer[hpstream.Stats] // 非空时覆盖默认的 HPStats
 }
 
 func newHPRemote() *hpRemote {
@@ -32,6 +34,9 @@ func (r *hpRemote) Video() <-chan hpmedia.AccessUnit { return r.video }
 func (r *hpRemote) RequestKeyframe()                 { r.keyReqs.Add(1) }
 
 func (r *hpRemote) HPStats() (hpstream.Stats, bool) {
+	if st := r.stats.Load(); st != nil {
+		return *st, true
+	}
 	return hpstream.Stats{Stage: "已应答", Datagrams: 7, Foreign: 1, AuthFail: 2, RTP: 4, AudioDatagrams: 9, Units: 3, Lost: 5, Overflow: 6}, true
 }
 
@@ -95,9 +100,16 @@ func hpProfile() profiles.Profile {
 
 func connectHP(t *testing.T, dec *fakeDecoder) (*ui.Tester, *hpRemote, dialCall) {
 	t.Helper()
+	return connectHPStats(t, dec, nil)
+}
+
+// connectHPStats 在拨号前为假 remote 设好统计，避免默认统计里的数据报数触发“已收到数据”。
+func connectHPStats(t *testing.T, dec *fakeDecoder, st *hpstream.Stats) (*ui.Tester, *hpRemote, dialCall) {
+	t.Helper()
 	useDecoder(t, dec, nil)
 	tt, dialed, reply := setupWith(t, newFakeStore(hpProfile()))
 	r := newHPRemote()
+	r.stats.Store(st)
 	reply <- func() (Remote, error) { return r, nil }
 	doubleClick(t, tt, "mac.local")
 	got := waitDial(t, tt, dialed)
@@ -312,3 +324,60 @@ func TestHighPerformanceJSONRoundTrip(t *testing.T) {
 }
 
 func runtimeYield() { runtime.Gosched() }
+
+const noUDPHintText = "没有收到 Mac 的媒体数据"
+
+func advanceSeconds(tt *ui.Tester, n int) {
+	for i := 0; i < n; i++ {
+		tt.Advance(time.Second)
+	}
+}
+
+func TestHPNoUDPHint(t *testing.T) {
+	tt, r, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, &hpstream.Stats{Stage: "已发出", Offered: true})
+	defer tt.Close()
+	advanceSeconds(tt, 1) // 第一次看到 Offered
+	advanceSeconds(tt, 4)
+	if tt.HasText(noUDPHintText) {
+		t.Fatalf("不满 5 秒不应提示：%q", tt.Texts())
+	}
+	advanceSeconds(tt, 2)
+	until(t, tt, "无 UDP 提示", func() bool { return tt.HasText(noUDPHintText) })
+	r.stats.Store(&hpstream.Stats{Stage: "已发出", Offered: true, Datagrams: 1})
+	advanceSeconds(tt, 1)
+	until(t, tt, "提示消失", func() bool { return !tt.HasText(noUDPHintText) })
+}
+
+func TestHPNoHintWithoutOffer(t *testing.T) {
+	tt, _, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, &hpstream.Stats{Stage: "未开始"})
+	defer tt.Close()
+	advanceSeconds(tt, 30)
+	if tt.HasText(noUDPHintText) {
+		t.Fatalf("未发 offer 不应提示：%q", tt.Texts())
+	}
+}
+
+func TestStdSessionNoHint(t *testing.T) {
+	tt, _ := connectOK(t)
+	defer tt.Close()
+	advanceSeconds(tt, 30)
+	if tt.HasText(noUDPHintText) {
+		t.Fatalf("标准会话不应提示：%q", tt.Texts())
+	}
+}
+
+func TestHPHintClearsOnAudioOnly(t *testing.T) {
+	tt, r, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, &hpstream.Stats{Stage: "已发出", Offered: true})
+	defer tt.Close()
+	advanceSeconds(tt, 7)
+	until(t, tt, "无 UDP 提示", func() bool { return tt.HasText(noUDPHintText) })
+	r.stats.Store(&hpstream.Stats{Stage: "已发出", Offered: true, AudioDatagrams: 1})
+	advanceSeconds(tt, 1)
+	until(t, tt, "提示消失", func() bool { return !tt.HasText(noUDPHintText) })
+	// 之后即使计数回到 0 也不再出现。
+	r.stats.Store(&hpstream.Stats{Stage: "已发出", Offered: true})
+	advanceSeconds(tt, 10)
+	if tt.HasText(noUDPHintText) {
+		t.Fatalf("收到过数据后不应再提示：%q", tt.Texts())
+	}
+}
