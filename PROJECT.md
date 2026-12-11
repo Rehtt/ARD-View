@@ -112,7 +112,8 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 - 已完成：mygo 空窗口在 Windows 上实测可打开、可关闭。
 - 已完成：用 `ardprobe.exe` 探测目标 Mac，认证类型列表为 `30, 33, 36, 35`，与预期一致。没有出现 type 2，说明 Mac 上"VNC 密码"选项已关闭。
-- 待补：Mac 的机型、macOS 版本，以及用现成客户端建立的基线截图。
+- 已确认（2026-12-11）：Mac 为 M3 芯片（Apple Silicon），系统 macOS 27。满足第 4 阶段的前提。
+- 待补：用现成客户端建立的基线截图。
 
 **第 1 阶段进度（2026-12-10）**：
 
@@ -210,11 +211,59 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 1. 在目标 Windows 硬件上运行 iShareScreen，测量 HEVC 4:4:4 的硬解是否可用，以及延迟和帧率。
 2. 如果可行：Go 实现 0x1c MediaStreamOptions、SRTP（AES-256-CM + HMAC-SHA1-80，确认 `pion/srtp` 是否支持，不支持就自己实现）、Apple 版 RFC 7798 解包，以及四条条带合并到同一个解码器。解码器通过 mygo `ffi` 绑定 FFmpeg（D3D11VA）。解出的 4:4:4 帧先转成 RGBA，再走 `Bitmap.Update`。
-3. 不做音频，也不引入 libfdk-aac。注意：按逆向文档 §10.3，0x1c 里的 audio 段是必填的，留空会导致协商失败、收不到媒体流。正确做法是在 `audio_offer` 的 field 4（请求码率）填一个低于最低档位的值（文档实测约 5 kbps 以下），服务端就不再发送音频。UDP 5900 上收到的 PT 101 音频包直接丢弃。这一做法需要在真机上验证。
+3. 不做音频，也不引入 libfdk-aac。0x1c 里的 audio 段是必填的，留空会被 Mac 拒绝（error type 2）。收到的 PT 101 音频包直接丢弃。~~在 field 4 填低码率让 Mac 不发音频~~：已被 zDesk 实测推翻（见下方评估）。
 
 **前提**：被控端是 Apple Silicon 且系统为 macOS 14 及以上；UDP 5900/5901 可达。高性能模式不能走 SSH 隧道。
 
 **验收**：在局域网内达到 1080p30 以上并可交互；协商失败时自动回退到标准模式。
+
+**评估（2026-12-11）**：
+
+- 解码，在目标 Windows（i5-10400，Intel UHD 630，FFmpeg 6.1.1）上离线测试，样片为 libx265 编出的 8-bit 4:4:4 Rext、开 WPP、无 B 帧：
+  - **没有 HEVC 4:4:4 硬解**。D3D11VA 下 FFmpeg 悄悄回退到软解，输出格式为 `yuv444p`，不是 `d3d11`；QSV 直接解码失败。同一路径下 4:2:0 Main 能硬解（输出 `d3d11`）。
+  - **软解足够快**。FFmpeg 原生 hevc 多线程解码：1080p 约 114 fps，1440p 约 180 fps（后者样片用 ultrafast 编码，更容易解）；1080p 单线程约 64 fps。实际码流的复杂度和 YUV→RGBA 转换的开销还要另算。
+  - 另一条路：offer 里只给 H.264（123），Mac 就发 8-bit 4:2:0 High，UHD 630 能硬解。但文字边缘有色度损失，带宽是 HEVC 的 1–6 倍。
+- 音频：889 文档实测，field 4 是载荷类型位图，不是码率，Mac 一律以 320 kbit/s 发 AAC-ELD。音频流一定会有。**而且音频流运行期间 Mac 本机会静音**（包括 AirPlay），这是高性能模式不可避免的副作用。
+- SRTP：`pion/srtp` 有 `ProtectionProfileAes256CmHmacSha1_80`，不用自己写密码算法。
+- 模式限制：
+  - 高性能模式只在 Apple Silicon 的 Mac 上可用。
+  - 它会用 `SetDisplayConfiguration`（0x1d）建虚拟显示器，并隐藏 Mac 的物理屏，不能共享物理屏。
+  - Apple 查看器在高性能模式下没有回退到 RFB 像素的路径，回退要我们自己断开后用标准模式重连。
+- 工作量：zDesk 的 `vnc_apple_media.rs` 约 250 KB，还没算 hevc/h264 辅助代码。要做的有：
+  - 0x1d 虚拟显示器，两阶段配置。
+  - offer：bplist 包着 deflate 后的 AVConference protobuf，需要照 zDesk 逐字段重建。
+  - message 1/2/3 和 liveness 超时。
+  - SRTP/SRTCP。
+  - RTCP：RR、每 50 ms 一次 `RCTL`、逐帧 ACK、PLI。
+  - Apple 版 RFC 7798 拆包（DONL 布局与 RFC 不同）。
+  - 四条条带按解码顺序合并到同一个解码器，或者只要 1 个 tile。
+  - FFmpeg 通过 mygo `ffi` 加载（要随程序带 FFmpeg DLL，体积几十 MB）。
+  - 4:4:4 转 RGBA。
+- 前提：Mac 为 M3、macOS 27，满足。
+- 结论：技术上可行，要走软解，但工作量远大于第 1–3 阶段的总和。和已在用的 Adaptive 相比，收益主要是动态画面的帧率和画质。要不要做由用户决定。
+- iShareScreen 实测（2026-12-11，M3、macOS 27）：认证和 0x1c 协商都成功，Mac 回了 1920×1080 的编码画布，但 UDP 5901 上收不到任何视频包，重连 3 次都一样。放行防火墙后仍然如此。
+  - 原因：Windows 是通过 EasyTier 的**子网代理**访问 Mac 的，Mac 本身不是 EasyTier 节点。Mac 会主动往对端地址的 5900/5901 端口发 UDP，但它看到的对端是代理节点（源地址被改写过），这些包停在代理节点，不会被转回 Windows。标准模式只用 Windows 主动建立的 TCP 连接，所以不受影响。
+  - 要让高性能模式可用，Mac 必须自己加入 EasyTier，客户端连 Mac 的虚拟 IP。即使这样，隧道 MTU 是 1340，Mac 每帧会成批发 UDP，能否不丢包还要实测。
+- 复测：Mac 加入 EasyTier，客户端改连 Mac 的虚拟 IP。
+  - 链路：ping 不丢包；RTT 最小 6 ms，平均 69 ms，最大 1463 ms；不分片的包最大 1312 字节。
+  - 用 `nc -u` 从 Mac 往 Windows 的 UDP 5901 发测试包，3 个全部收到，说明网络和防火墙都没有拦。
+  - iss 仍然是 0 个视频包，重连 3 次都一样。试过：把"屏幕共享"关掉再打开；"屏幕共享"和"远程管理"各开一次。
+  - 判断：Mac 端答应了 0x1c，但没有开始发媒体流，或者发了却没走 EasyTier 网卡。~~最可能的原因是 macOS 27 改了协议~~：不成立。iShareScreen 的 PR #27（macOS 27，M1）和 #31（macOS 27.2）都写明在 macOS 27 上实测可用。两个项目的 issue 里也没找到"协商成功但收不到视频包"的报告。
+  - "媒体流绑在物理网卡上"的猜测也不成立。在 Mac 上用 `tcpdump` 抓包，Mac 确实在发视频：从 EasyTier 网卡 `utun6` 发往 Windows 的虚拟 IP 5901，每帧 5 个包，每个约 1170–1190 字节。
+  - 链路容量：从 Mac 往 Windows 5901 发 100–1280 字节的测试包，以及每帧 5 个、每个 1180 字节、共 30 帧的模拟视频。两轮里第一轮的模拟视频 150 个包全丢，第二轮 150 个全部收到。说明隧道能送达这种包，但偶尔会整段断流。
+  - Windows 本机：iss 运行期间只有它一个进程绑着 UDP 5900/5901，防火墙没有拦 python 的规则。
+  - 没查清的地方：Mac 在发、隧道能送、端口没被抢，但 iss 一个视频包都没收到。可能是 iss 每轮只等约 2 秒就断开重连，正好撞上隧道断流，或者 Mac 发包的时候 iss 处在两轮之间。要坐实，得在 Windows 上用 `pktmon` 和 Mac 的 `tcpdump` 同时抓包对比。没有继续做。
+- **决定（2026-12-11）：第 4 阶段暂不做。**
+  - 链路不稳：ping 最高 1.4 秒，偶尔整段丢包。高性能模式丢了包不重传，体验不会好。
+  - 工作量大于第 1–3 阶段之和，连接期间 Mac 本机会静音。
+  - 标准模式加 Adaptive 在现在的网络上已经稳定可用。
+  - 以后换到 Mac 和 Windows 能直连的网络（同一个局域网，或者稳定的 P2P 直连），再用 iShareScreen 复测，重新评估。
+- **zDesk 实测（2026-12-11，v0.0.547，Windows 上运行 `zdesk tui`，浏览器显示）：高性能模式在 EasyTier 上可以正常使用。**
+  - 连 Mac 的局域网地址（子网代理）时报 "nothing reached UDP 5901"。pktmon 抓包显示只有 Windows 发出的 22 字节 RTCP，没有 Mac 发来的包，和 iss 第一次的情况一样。
+  - 改连 Mac 的虚拟 IP 后出了画面，能正常使用。
+  - 由此推断：EasyTier 直连这条路能承载媒体流，iss 收不到包是 iss 自己的问题，"链路不稳所以不做"的理由不成立。
+  - 前提条件更新：Mac 必须是 EasyTier 节点，客户端必须连 Mac 的虚拟 IP，不能走子网代理。
+  - 上面"暂不做"的决定需要按 zDesk 的使用体验重新评估。
 
 ## 5. 风险
 
@@ -232,7 +281,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 
 - 目标 Mac 的机型和 macOS 版本？是否需要支持 Intel Mac？
 - 使用场景是局域网，还是经 Tailscale 或 VPN？
-- 是否需要高性能模式？这决定第 4 阶段做不做。（音频已确认不需要。）
+- ~~是否需要高性能模式？~~ 已评估，暂不做（见第 4 阶段）。
 - 是否需要多显示器、文件传输？
 
 ## 7. 参考资料
