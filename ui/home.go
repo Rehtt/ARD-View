@@ -49,6 +49,7 @@ type Remote interface {
 // videoDecoder 是高性能会话用的 H.264 解码器；测试中替换工厂。
 type videoDecoder interface {
 	Decode(annexB []byte) (*image.RGBA, error)
+	DecodeYUV(annexB []byte, dst *decode.YUVFrame) (decode.VideoFrame, error)
 	Close()
 }
 
@@ -237,25 +238,55 @@ func (a *activeSession) updateHint(st hpstream.Stats, now time.Time) {
 
 // latestFrame 是解码 goroutine 到主线程的“最新一帧”槽：后来的覆盖先前的。
 type latestFrame struct {
-	mu  sync.Mutex
-	img *image.RGBA
+	mu        sync.Mutex
+	buffers   [3]decode.YUVFrame
+	displayed *decode.YUVFrame
+	pending   decode.VideoFrame
+}
+
+// writable 只由解码 goroutine 调用；取出的缓冲在 put 前不会交给位图。
+func (l *latestFrame) writable() *decode.YUVFrame {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.buffers {
+		buf := &l.buffers[i]
+		if buf != l.displayed && buf != l.pending.YUV {
+			return buf
+		}
+	}
+	panic("没有可写的视频缓冲")
 }
 
 // put 放入新图，返回槽原来是否为空（为空时调用方需要 Post 一次取帧）。
-func (l *latestFrame) put(img *image.RGBA) (wasEmpty bool) {
+func (l *latestFrame) put(frame decode.VideoFrame) (wasEmpty bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	wasEmpty = l.img == nil
-	l.img = img
+	wasEmpty = l.pending == (decode.VideoFrame{})
+	l.pending = frame
 	return wasEmpty
 }
 
-func (l *latestFrame) take() *image.RGBA {
+// show 由主线程调用，直到位图更新返回，旧的显示缓冲才可复用。
+func (l *latestFrame) show(bitmap *ui.Bitmap) image.Point {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	img := l.img
-	l.img = nil
-	return img
+	frame := l.pending
+	var size image.Point
+	if yuv := frame.YUV; yuv != nil {
+		bitmap.UpdateYUV(&ui.YUVImage{
+			Width: yuv.Width, Height: yuv.Height, Format: ui.YUVFormat(yuv.Format),
+			Planes: yuv.Planes, Strides: yuv.Strides, Matrix: ui.YUVMatrix(yuv.Matrix), FullRange: yuv.FullRange,
+		})
+		size = image.Pt(yuv.Width, yuv.Height)
+	} else if frame.RGBA != nil {
+		bitmap.Update(frame.RGBA)
+		size = frame.RGBA.Rect.Size()
+	} else {
+		return size
+	}
+	l.displayed = frame.YUV
+	l.pending = decode.VideoFrame{}
+	return size
 }
 
 // Dialer 建立连接并完成认证。ctx 取消时应尽快返回。
@@ -1140,12 +1171,11 @@ func App(dial Dialer, store Store) func() {
 					if a.closed {
 						return
 					}
-					if img := slot.take(); img != nil {
-						a.bitmap.Update(img)
+					if size := slot.show(a.bitmap); size != (image.Point{}) {
 						a.frameCount++
 						// 4b 里解码尺寸等于布局像素尺寸；4c 降分辨率后鼠标坐标换算要另行处理。
-						a.fbSize.Set(img.Rect.Size())
-						a.info.Set(fmt.Sprintf("%s %d×%d", a.name, img.Rect.Dx(), img.Rect.Dy()))
+						a.fbSize.Set(size)
+						a.info.Set(fmt.Sprintf("%s %d×%d", a.name, size.X, size.Y))
 					}
 				}
 				diag := a.hpDiag
@@ -1154,7 +1184,7 @@ func App(dial Dialer, store Store) func() {
 					defer dec.Close()
 					for unit := range src.Video() {
 						diag.calls.Add(1)
-						img, err := dec.Decode(hpmedia.AnnexB(unit))
+						frame, err := dec.DecodeYUV(hpmedia.AnnexB(unit), slot.writable())
 						if hwi != nil {
 							diag.setMethod(methodText(hwi))
 						}
@@ -1164,11 +1194,11 @@ func App(dial Dialer, store Store) func() {
 							src.RequestKeyframe()
 							continue
 						}
-						if img != nil {
+						if frame != (decode.VideoFrame{}) {
 							diag.images.Add(1)
-						}
-						if img != nil && slot.put(img) {
-							c.Post(takeVideo)
+							if slot.put(frame) {
+								c.Post(takeVideo)
+							}
 						}
 					}
 				}()

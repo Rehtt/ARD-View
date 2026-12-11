@@ -86,6 +86,11 @@ func (d *fakeDecoder) Decode([]byte) (*image.RGBA, error) {
 	}
 	return image.NewRGBA(image.Rect(0, 0, d.w, d.h)), nil
 }
+
+func (d *fakeDecoder) DecodeYUV(unit []byte, _ *decode.YUVFrame) (decode.VideoFrame, error) {
+	img, err := d.Decode(unit)
+	return decode.VideoFrame{RGBA: img}, err
+}
 func (d *fakeDecoder) Close() { d.closed.Add(1) }
 func (d *fakeDecoder) count() int {
 	d.mu.Lock()
@@ -102,6 +107,17 @@ type hwFakeDecoder struct {
 
 func (d *hwFakeDecoder) Info() decode.FrameInfo { return d.info }
 func (d *hwFakeDecoder) HWError() string        { return d.hwErr }
+
+func (d *hwFakeDecoder) DecodeYUV(unit []byte, dst *decode.YUVFrame) (decode.VideoFrame, error) {
+	if !d.info.HW {
+		return d.fakeDecoder.DecodeYUV(unit, dst)
+	}
+	*dst = decode.YUVFrame{
+		Width: d.w, Height: d.h, Format: decode.NV12, Matrix: decode.BT709,
+		Strides: [3]int{d.w, d.w}, Planes: [3][]byte{make([]byte, d.w*d.h), make([]byte, d.w*d.h/2)},
+	}
+	return decode.VideoFrame{YUV: dst}, nil
+}
 
 func useDecoder(t *testing.T, d videoDecoder, err error) *atomic.Int32 {
 	t.Helper()
@@ -260,17 +276,56 @@ func TestHPDecodeErrorRequestsKeyframe(t *testing.T) {
 func TestHPSlotCoalesces(t *testing.T) {
 	l := &latestFrame{}
 	a, b := image.NewRGBA(image.Rect(0, 0, 1, 1)), image.NewRGBA(image.Rect(0, 0, 2, 2))
-	if !l.put(a) {
+	bitmap := ui.NewBitmap(a)
+	if !l.put(decode.VideoFrame{RGBA: a}) {
 		t.Fatal("空槽第一次 put 应返回 true")
 	}
-	if l.put(b) {
+	if l.put(decode.VideoFrame{RGBA: b}) {
 		t.Fatal("槽非空时不应再 Post")
 	}
-	if got := l.take(); got != b {
+	if got := l.show(bitmap); got != b.Rect.Size() {
 		t.Fatal("应取到最新一帧")
 	}
-	if l.take() != nil || !l.put(a) {
+	if l.show(bitmap) != (image.Point{}) || !l.put(decode.VideoFrame{RGBA: a}) {
 		t.Fatal("取走后槽应为空")
+	}
+}
+
+func TestHPSlotKeepsDisplayedYUV(t *testing.T) {
+	var slot latestFrame
+	rgba := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	bitmap := ui.NewBitmap(rgba)
+	publish := func(value byte) *decode.YUVFrame {
+		buf := slot.writable()
+		buf.Width, buf.Height = 2, 2
+		buf.Format, buf.Matrix = decode.NV12, decode.BT709
+		buf.Strides = [3]int{2, 2}
+		if buf.Planes[0] == nil {
+			buf.Planes = [3][]byte{make([]byte, 4), make([]byte, 2)}
+		}
+		buf.Planes[0][0] = value
+		slot.put(decode.VideoFrame{YUV: buf})
+		return buf
+	}
+	first := publish(0)
+	if got := slot.show(bitmap); got != image.Pt(2, 2) {
+		t.Fatalf("显示尺寸 %v", got)
+	}
+	previous := first
+	for i := 1; i <= 50; i++ {
+		buf := publish(byte(i))
+		if buf == previous || first.Planes[0][0] != 0 {
+			t.Fatal("覆盖了待显示或正在显示的缓冲")
+		}
+		previous = buf
+	}
+	slot.show(bitmap)
+	if slot.displayed != previous || previous.Planes[0][0] != 50 || slot.writable() != first {
+		t.Fatal("没有显示最新帧并释放原缓冲")
+	}
+	slot.put(decode.VideoFrame{RGBA: rgba})
+	if slot.show(bitmap) != rgba.Rect.Size() || slot.displayed != nil {
+		t.Fatal("RGBA 回落未释放 YUV 显示缓冲")
 	}
 }
 

@@ -1,11 +1,11 @@
-// Package decode 用 FFmpeg 共享库把 H.264 访问单元解成 RGBA 图像。
+// Package decode 用 FFmpeg 共享库把 H.264 访问单元解成 YUV 或 RGBA 图像。
 //
 // FFmpeg 为 LGPL v3+ 许可，本包以动态链接方式（运行时经 mygo ffi 加载）使用它，
 // DLL 不随仓库分发。需要 avutil-60、swresample-6、swscale-9、avcodec-62，
 // 放在可执行文件所在目录。DLL 来自 make ffmpeg 的自编译构建（build/ffmpeg-dist/），
 // 也兼容 BtbN 的 FFmpeg n8.1 lgpl-shared 构建。
 //
-// NewH264HW 优先用 D3D11VA 硬解，GPU 帧拷回内存后再转 RGBA；硬解不可用时自动回落软解。
+// NewH264HW 优先用 D3D11VA 硬解，GPU 帧拷回内存；硬解不可用时自动回落软解。
 package decode
 
 import (
@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"image"
 	"runtime"
-	"strings"
 	"sync"
 	"unsafe"
 
@@ -63,21 +62,22 @@ var (
 // 各库的函数。句柄类型统一用 unsafe.Pointer。
 var (
 	avutilFns struct {
-		AvutilVersion  func() uint32                                                                        `ffi:"avutil_version"`
-		OptSet         func(obj unsafe.Pointer, name, val string, flags int32) int32                        `ffi:"av_opt_set"`
-		OptGetInt      func(obj unsafe.Pointer, name string, flags int32, out *int64) int32                 `ffi:"av_opt_get_int"`
-		GetPixFmtName  func(fmt int32) string                                                               `ffi:"av_get_pix_fmt_name"`
-		GetPixFmt      func(name string) int32                                                              `ffi:"av_get_pix_fmt"`
-		Strerror       func(code int32, buf unsafe.Pointer, size uintptr) int32                             `ffi:"av_strerror"`
-		FrameAlloc     func() unsafe.Pointer                                                                `ffi:"av_frame_alloc"`
-		FrameFree      func(frame *unsafe.Pointer)                                                          `ffi:"av_frame_free"`
-		Mallocz        func(size uintptr) unsafe.Pointer                                                    `ffi:"av_mallocz"`
-		FrameUnref     func(frame unsafe.Pointer)                                                           `ffi:"av_frame_unref"`
-		BufferRef      func(buf unsafe.Pointer) unsafe.Pointer                                              `ffi:"av_buffer_ref"`
-		BufferUnref    func(buf *unsafe.Pointer)                                                            `ffi:"av_buffer_unref"`
-		HWFindType     func(name string) int32                                                              `ffi:"av_hwdevice_find_type_by_name"`
-		HWDeviceCreate func(dev *unsafe.Pointer, typ int32, device, opts unsafe.Pointer, flags int32) int32 `ffi:"av_hwdevice_ctx_create"`
-		HWTransfer     func(dst, src unsafe.Pointer, flags int32) int32                                     `ffi:"av_hwframe_transfer_data"`
+		AvutilVersion    func() uint32                                                                        `ffi:"avutil_version"`
+		OptSet           func(obj unsafe.Pointer, name, val string, flags int32) int32                        `ffi:"av_opt_set"`
+		OptGetInt        func(obj unsafe.Pointer, name string, flags int32, out *int64) int32                 `ffi:"av_opt_get_int"`
+		GetPixFmtName    func(fmt int32) string                                                               `ffi:"av_get_pix_fmt_name"`
+		GetPixFmt        func(name string) int32                                                              `ffi:"av_get_pix_fmt"`
+		Strerror         func(code int32, buf unsafe.Pointer, size uintptr) int32                             `ffi:"av_strerror"`
+		FrameAlloc       func() unsafe.Pointer                                                                `ffi:"av_frame_alloc"`
+		FrameFree        func(frame *unsafe.Pointer)                                                          `ffi:"av_frame_free"`
+		FramePlaneBuffer func(frame unsafe.Pointer, plane int32) unsafe.Pointer                               `ffi:"av_frame_get_plane_buffer"`
+		Mallocz          func(size uintptr) unsafe.Pointer                                                    `ffi:"av_mallocz"`
+		FrameUnref       func(frame unsafe.Pointer)                                                           `ffi:"av_frame_unref"`
+		BufferRef        func(buf unsafe.Pointer) unsafe.Pointer                                              `ffi:"av_buffer_ref"`
+		BufferUnref      func(buf *unsafe.Pointer)                                                            `ffi:"av_buffer_unref"`
+		HWFindType       func(name string) int32                                                              `ffi:"av_hwdevice_find_type_by_name"`
+		HWDeviceCreate   func(dev *unsafe.Pointer, typ int32, device, opts unsafe.Pointer, flags int32) int32 `ffi:"av_hwdevice_ctx_create"`
+		HWTransfer       func(dst, src unsafe.Pointer, flags int32) int32                                     `ffi:"av_hwframe_transfer_data"`
 	}
 	swscaleFns struct {
 		SwscaleVersion       func() uint32                                                                                                             `ffi:"swscale_version"`
@@ -153,7 +153,7 @@ type FrameInfo struct {
 	HW         bool   // 最近一帧是否硬解（PixFmt 为拷回内存后的格式，如 nv12）
 }
 
-// H264 是一个 H.264 解码器加 RGBA 转换。不是并发安全的。
+// H264 是一个 H.264 解码器。不是并发安全的。
 type H264 struct {
 	ctx   unsafe.Pointer
 	pkt   unsafe.Pointer
@@ -242,26 +242,33 @@ func (d *H264) Info() FrameInfo { return d.info }
 // Decode 送入一个完整访问单元（Annex B，带起始码），返回解出的图像；解码器暂时没输出时返回 nil, nil。
 // 返回的图像归调用方所有。
 func (d *H264) Decode(annexB []byte) (*image.RGBA, error) {
+	out, err := d.DecodeYUV(annexB, nil)
+	return out.RGBA, err
+}
+
+// DecodeYUV 优先将 NV12/I420 复制到 dst，其余情况返回 RGBA。dst 为 nil 时只返回 RGBA。
+// 调用方不得传入仍在显示或等待显示的 dst。
+func (d *H264) DecodeYUV(annexB []byte, dst *YUVFrame) (VideoFrame, error) {
+	var out VideoFrame
 	if d.ctx == nil {
-		return nil, errors.New("解码器已关闭")
+		return out, errors.New("解码器已关闭")
 	}
 	if len(annexB) == 0 || len(annexB) > maxInputSize {
-		return nil, errors.New("访问单元为空或过大")
+		return out, errors.New("访问单元为空或过大")
 	}
 	if r := avcodecFns.NewPacket(d.pkt, int32(len(annexB))); r < 0 {
-		return nil, fmt.Errorf("分配数据包失败：%s", errText(r))
+		return out, fmt.Errorf("分配数据包失败：%s", errText(r))
 	}
 	// av_new_packet 分配了 data；这里是 C 内存，直接拷入。
 	data := *(*unsafe.Pointer)(unsafe.Add(d.pkt, offPacketData))
 	copy(unsafe.Slice((*byte)(data), len(annexB)), annexB)
 	// 无论怎样都要在返回前释放包内部缓冲，保留包结构复用。
 	defer avcodecFns.PacketUnref(d.pkt)
-	var out *image.RGBA
 	r := avcodecFns.SendPacket(d.ctx, d.pkt)
 	if r == errEAGAIN {
 		// 解码器输出已满，这个包没有被接受：先取走输出，再把同一个包重送一次。
 		var err error
-		if out, err = d.drain(nil); err != nil {
+		if out, err = d.drain(out, dst); err != nil {
 			return out, err
 		}
 		r = avcodecFns.SendPacket(d.ctx, d.pkt)
@@ -272,11 +279,11 @@ func (d *H264) Decode(annexB []byte) (*image.RGBA, error) {
 	if r < 0 {
 		return out, fmt.Errorf("送入数据包失败：%s", errText(r))
 	}
-	return d.drain(out)
+	return d.drain(out, dst)
 }
 
 // drain 取走解码器当前所有输出，返回最后一张图；out 是之前已取到的图。
-func (d *H264) drain(out *image.RGBA) (*image.RGBA, error) {
+func (d *H264) drain(out VideoFrame, dst *YUVFrame) (VideoFrame, error) {
 	for {
 		r := avcodecFns.ReceiveFrame(d.ctx, d.frame)
 		if r == errEAGAIN || r == errEOF {
@@ -285,7 +292,7 @@ func (d *H264) drain(out *image.RGBA) (*image.RGBA, error) {
 		if r < 0 {
 			return out, fmt.Errorf("接收帧失败：%s", errText(r))
 		}
-		img, err := d.convert()
+		img, err := d.convert(dst)
 		if err != nil {
 			return out, err
 		}
@@ -293,15 +300,14 @@ func (d *H264) drain(out *image.RGBA) (*image.RGBA, error) {
 	}
 }
 
-// convert 把 d.frame 转成新分配的 RGBA 图像。
-func (d *H264) convert() (*image.RGBA, error) {
+func (d *H264) convert(dst *YUVFrame) (VideoFrame, error) {
 	frame := d.frame
 	hw := false
 	if d.hwDev != nil && d.hwFmt > 0 && *(*int32)(unsafe.Add(frame, offFrameFormat)) == d.hwFmt {
-		// GPU 帧拷回内存（通常是 nv12），再走软件转换。
+		// GPU 帧拷回内存（通常是 nv12）。
 		if r := avutilFns.HWTransfer(d.swFrame, d.frame, 0); r < 0 {
 			avutilFns.FrameUnref(d.swFrame)
-			return nil, fmt.Errorf("硬解帧拷回内存失败：%s", errText(r))
+			return VideoFrame{}, fmt.Errorf("硬解帧拷回内存失败：%s", errText(r))
 		}
 		defer avutilFns.FrameUnref(d.swFrame)
 		frame = d.swFrame
@@ -311,7 +317,7 @@ func (d *H264) convert() (*image.RGBA, error) {
 	h := int(*(*int32)(unsafe.Add(frame, offFrameHeight)))
 	format := *(*int32)(unsafe.Add(frame, offFrameFormat))
 	if w <= 0 || h <= 0 || w > 1<<15 || h > 1<<15 {
-		return nil, fmt.Errorf("帧尺寸异常：%dx%d", w, h)
+		return VideoFrame{}, fmt.Errorf("帧尺寸异常：%dx%d", w, h)
 	}
 	name := avutilFns.GetPixFmtName(format)
 
@@ -323,13 +329,65 @@ func (d *H264) convert() (*image.RGBA, error) {
 		spc = 0
 	}
 	d.info = FrameInfo{PixFmt: name, ColorRange: int(rng), Colorspace: int(spc), HW: hw}
-	fullRange := rng == avColRangeJPEG || strings.HasPrefix(name, "yuvj")
-	coef := int32(swsCSITU709)
-	switch spc {
-	case avColSpcBT470BG, avColSpcSMPTE170M:
-		coef = swsCSITU601
+	var src [4]unsafe.Pointer
+	var strides [4]int32
+	for i := range src {
+		src[i] = *(*unsafe.Pointer)(unsafe.Add(frame, offFrameData+i*8))
+		strides[i] = *(*int32)(unsafe.Add(frame, offFrameLinesize+i*4))
 	}
+	if dst != nil {
+		_, dimensions := d.info.planeSizes(w, h)
+		var planes [3][]byte
+		for i, size := range dimensions {
+			if size.X != 0 && src[i] != nil {
+				planes[i] = planeBytes(frame, i, src[i])
+			}
+		}
+		if dst.copyPlanes(w, h, d.info, planes, [3]int{int(strides[0]), int(strides[1]), int(strides[2])}) {
+			return VideoFrame{YUV: dst}, nil
+		}
+		var pin runtime.Pinner
+		defer pin.Unpin()
+		for i, size := range dimensions {
+			stride := int(strides[i])
+			if size.X == 0 || stride < 0 || len(planes[i]) >= (size.Y-1)*stride+size.X {
+				continue
+			}
+			// swscale 不知道源缓冲的长度。截短的平面只复制可读样本，缺失部分补黑/中性色。
+			safe := make([]byte, size.X*size.Y+64)
+			if i != 0 {
+				for j := range safe {
+					safe[j] = 128
+				}
+			}
+			for row := 0; row < size.Y && row*stride < len(planes[i]); row++ {
+				copy(safe[row*size.X:][:size.X], planes[i][row*stride:])
+			}
+			pin.Pin(&safe[0])
+			src[i], strides[i] = unsafe.Pointer(&safe[0]), int32(size.X)
+		}
+	}
+	img, err := d.convertRGBA(w, h, format, src, strides)
+	return VideoFrame{RGBA: img}, err
+}
 
+// av_frame_get_plane_buffer 返回的 AVBufferRef 依次为 buffer、data、size。
+func planeBytes(frame unsafe.Pointer, plane int, data unsafe.Pointer) []byte {
+	ref := avutilFns.FramePlaneBuffer(frame, int32(plane))
+	if ref == nil {
+		return nil
+	}
+	base := *(*unsafe.Pointer)(unsafe.Add(ref, 8))
+	size := *(*uintptr)(unsafe.Add(ref, 16))
+	offset := uintptr(data) - uintptr(base)
+	if offset >= size {
+		return nil
+	}
+	return unsafe.Slice((*byte)(data), size-offset)
+}
+
+func (d *H264) convertRGBA(w, h int, format int32, src [4]unsafe.Pointer, srcStride [4]int32) (*image.RGBA, error) {
+	name := d.info.PixFmt
 	rgba := avutilFns.GetPixFmt("rgba")
 	if rgba < 0 {
 		return nil, errors.New("FFmpeg 不认识 rgba 像素格式")
@@ -338,9 +396,13 @@ func (d *H264) convert() (*image.RGBA, error) {
 	if d.sws == nil {
 		return nil, fmt.Errorf("创建 swscale 上下文失败（像素格式 %s）", name)
 	}
+	coef := int32(swsCSITU709)
+	if d.info.matrix() == BT601 {
+		coef = swsCSITU601
+	}
 	table := swscaleFns.GetCoefficients(coef)
 	srcRange := int32(0)
-	if fullRange {
+	if d.info.fullRange() {
 		srcRange = 1
 	}
 	if r := swscaleFns.SetColorspaceDetails(d.sws, table, srcRange, table, 1, 0, 1<<16, 1<<16); r < 0 {
@@ -348,12 +410,6 @@ func (d *H264) convert() (*image.RGBA, error) {
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	var src [4]unsafe.Pointer
-	var srcStride [4]int32
-	for i := range src {
-		src[i] = *(*unsafe.Pointer)(unsafe.Add(frame, offFrameData+i*8))
-		srcStride[i] = *(*int32)(unsafe.Add(frame, offFrameLinesize+i*4))
-	}
 	dst := [4]unsafe.Pointer{unsafe.Pointer(&img.Pix[0])}
 	dstStride := [4]int32{int32(img.Stride)}
 
