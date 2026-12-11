@@ -15,10 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rehtt/ard/internal/auth/rsa1"
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/rfb"
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/auth/rsa1"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/rfb"
+	"github.com/Rehtt/ard-view/internal/session"
 	"golang.org/x/term"
 )
 

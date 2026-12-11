@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/session"
 )
 
 type diagnostics struct {

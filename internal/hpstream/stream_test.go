@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/pion/rtp"
 	"github.com/pion/srtp/v3"
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/session"
 )
 
 func freeUDPPort(t *testing.T) uint16 {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rehtt/ard/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
 )
 
 // hpCommands 是同时接受 0x1c 和 0x1d 的命令位图。

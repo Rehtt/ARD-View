@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/rehtt/ard/internal/record"
+	"github.com/Rehtt/ard-view/internal/record"
 )
 
 type testDisplay struct {

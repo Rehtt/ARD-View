@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/hpstream"
-	"github.com/rehtt/ard/internal/session"
-	"github.com/rehtt/ard/internal/tcpinfo"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/hpstream"
+	"github.com/Rehtt/ard-view/internal/session"
+	"github.com/Rehtt/ard-view/internal/tcpinfo"
 )
 
 // UI 还没给出窗口尺寸时的兜底：高性能会话首个应答后请求的显示尺寸（像素，1x）。

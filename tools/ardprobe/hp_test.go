@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/session"
 )
 
 func layoutUpdate(w, h int) session.Update {

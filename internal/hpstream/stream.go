@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/session"
 )
 
 // videoQueue 是视频访问单元队列的容量。

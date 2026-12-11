@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rehtt/ard-view/internal/profiles"
+	"github.com/Rehtt/ard-view/internal/session"
+	"github.com/Rehtt/ard-view/internal/winhook"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/internal/profiles"
-	"github.com/rehtt/ard/internal/session"
-	"github.com/rehtt/ard/internal/winhook"
 )
 
 // fakeRemote 由 channel 驱动：往 updates 发 Update，或往 errs 发错误。

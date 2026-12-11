@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/pion/rtp"
 	"github.com/pion/srtp/v3"
-	"github.com/rehtt/ard/internal/session"
 	"net"
 	"net/netip"
 	"os"
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rehtt/ard/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
 )
 
 // bare 构造裸负载（首字节避开 00 10）；withAU 构造带 AU-header 的负载。

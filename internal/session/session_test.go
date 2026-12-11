@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rehtt/ard/internal/record"
+	"github.com/Rehtt/ard-view/internal/record"
 )
 
 var (

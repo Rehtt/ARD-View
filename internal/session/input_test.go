@@ -9,7 +9,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/rehtt/ard/internal/record"
+	"github.com/Rehtt/ard-view/internal/record"
 )
 
 func TestInputMessages(t *testing.T) {

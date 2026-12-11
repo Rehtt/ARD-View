@@ -1,6 +1,6 @@
 package ui
 
-import "github.com/rehtt/ard/internal/winhook"
+import "github.com/Rehtt/ard-view/internal/winhook"
 
 // SetWindowHandle 注入取得本窗口原生句柄（Windows 上是 HWND）的函数，用于判断本窗口是否在前台。
 func SetWindowHandle(f func() uintptr) { setWindowHandle(f) }

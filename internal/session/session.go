@@ -14,11 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/rehtt/ard/internal/auth/rsa1"
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/mvs"
-	"github.com/rehtt/ard/internal/record"
-	"github.com/rehtt/ard/internal/rfb"
+	"github.com/Rehtt/ard-view/internal/auth/rsa1"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/mvs"
+	"github.com/Rehtt/ard-view/internal/record"
+	"github.com/Rehtt/ard-view/internal/rfb"
 )
 
 // 来自网络的各种长度上限。

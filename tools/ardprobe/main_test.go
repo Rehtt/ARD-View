@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/session"
 )
 
 func TestClickUpdateWindow(t *testing.T) {

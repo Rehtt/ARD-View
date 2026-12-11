@@ -1,7 +1,7 @@
 package remote
 
 import (
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/session"
 	"image"
 	"io"
 	"net"

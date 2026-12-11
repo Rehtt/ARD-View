@@ -4,9 +4,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Rehtt/ard-view/internal/profiles"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/internal/profiles"
 )
 
 // 设备卡片的渐变背景，作为包变量只建一次。

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rehtt/ard-view/internal/audioout"
+	"github.com/Rehtt/ard-view/internal/hpstream"
 	"github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/internal/audioout"
-	"github.com/rehtt/ard/internal/hpstream"
 )
 
 // audioRemote 在 hpRemote 之上再实现 audioSource；Close 与真实 Conn 一致，会关闭 Audio channel。

@@ -3,9 +3,9 @@ package main
 import (
 	"log"
 
+	"github.com/Rehtt/ard-view/ui"
 	"github.com/egoist/mygo"
 	nativeui "github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/ui"
 )
 
 func main() {

@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rehtt/ard/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
 )
 
 // checkDump 校验 -hp-dump 相关选项。

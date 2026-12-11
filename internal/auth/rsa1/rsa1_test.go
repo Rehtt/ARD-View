@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rehtt/ard/internal/auth/srp"
+	"github.com/Rehtt/ard-view/internal/auth/srp"
 )
 
 const testUser = "测试账户"

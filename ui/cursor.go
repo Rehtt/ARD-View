@@ -3,10 +3,10 @@ package ui
 import (
 	"image"
 
+	"github.com/Rehtt/ard-view/internal/input"
+	"github.com/Rehtt/ard-view/internal/session"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/internal/input"
-	"github.com/rehtt/ard/internal/session"
 )
 
 type cursorShape struct {

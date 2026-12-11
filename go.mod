@@ -1,4 +1,4 @@
-module github.com/rehtt/ard
+module github.com/Rehtt/ard-view
 
 go 1.27.3
 

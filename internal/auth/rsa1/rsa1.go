@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/rehtt/ard/internal/auth/srp"
+	"github.com/Rehtt/ard-view/internal/auth/srp"
 )
 
 const (

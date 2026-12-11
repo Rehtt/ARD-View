@@ -4,8 +4,8 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/egoist/mygo"
-	"github.com/rehtt/ard/internal/profiles"
 )
 
 // ErrNoPassword 表示 Store 里没有这台设备保存的密码。

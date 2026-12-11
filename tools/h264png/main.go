@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/rehtt/ard/decode"
+	"github.com/Rehtt/ard-view/decode"
 )
 
 func main() {

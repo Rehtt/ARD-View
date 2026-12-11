@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rehtt/ard-view/decode"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/hpstream"
+	"github.com/Rehtt/ard-view/internal/profiles"
+	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/decode"
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/hpstream"
-	"github.com/rehtt/ard/internal/profiles"
-	"github.com/rehtt/ard/internal/session"
 )
 
 // hpRemote 是实现 videoSource 的假 Remote。

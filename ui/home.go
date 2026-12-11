@@ -12,18 +12,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rehtt/ard-view/decode"
+	"github.com/Rehtt/ard-view/internal/audioout"
+	"github.com/Rehtt/ard-view/internal/frames"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/hpstream"
+	"github.com/Rehtt/ard-view/internal/input"
+	"github.com/Rehtt/ard-view/internal/profiles"
+	"github.com/Rehtt/ard-view/internal/remote"
+	"github.com/Rehtt/ard-view/internal/session"
+	"github.com/Rehtt/ard-view/internal/winhook"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/rehtt/ard/decode"
-	"github.com/rehtt/ard/internal/audioout"
-	"github.com/rehtt/ard/internal/frames"
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/hpstream"
-	"github.com/rehtt/ard/internal/input"
-	"github.com/rehtt/ard/internal/profiles"
-	"github.com/rehtt/ard/internal/remote"
-	"github.com/rehtt/ard/internal/session"
-	"github.com/rehtt/ard/internal/winhook"
 )
 
 // Remote 是会话视图读取更新、发送输入和查询 RTT 的接口。

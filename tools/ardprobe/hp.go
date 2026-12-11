@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rehtt/ard/internal/hpmedia"
-	"github.com/rehtt/ard/internal/session"
+	"github.com/Rehtt/ard-view/internal/hpmedia"
+	"github.com/Rehtt/ard-view/internal/session"
 )
 
 // hpFlow 是高性能协商的小状态机：布局和端口公告都到齐才发一次 offer。
