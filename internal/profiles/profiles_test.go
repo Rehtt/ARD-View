@@ -1,0 +1,214 @@
+package profiles
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoadMissing(t *testing.T) {
+	d, err := Load(filepath.Join(t.TempDir(), "none.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Profiles) != 0 {
+		t.Fatalf("profiles = %v", d.Profiles)
+	}
+	if d.Settings != (Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, SystemKeys: false}) {
+		t.Fatalf("settings = %+v", d.Settings)
+	}
+}
+
+func TestRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "dir", "p.json")
+	in := Data{
+		Profiles: []Profile{
+			{ID: "a", Name: "Mac", Host: "mac.local", Port: 9002, User: "u", SavePassword: true, Adaptive: true, Scale: 3,
+				LastUsed: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
+			{ID: "b", Host: "10.0.0.1"},
+		},
+		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, SystemKeys: true},
+	}
+	if err := Save(path, in); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Version != 1 || len(out.Profiles) != 2 || out.Settings != in.Settings {
+		t.Fatalf("out = %+v", out)
+	}
+	for i := range in.Profiles {
+		want, got := in.Profiles[i], out.Profiles[i]
+		if !want.LastUsed.Equal(got.LastUsed) {
+			t.Fatalf("LastUsed %v != %v", got.LastUsed, want.LastUsed)
+		}
+		got.LastUsed, want.LastUsed = time.Time{}, time.Time{}
+		if got != want {
+			t.Fatalf("profile %d: %+v != %+v", i, got, want)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("perm = %v", st.Mode().Perm())
+		}
+	}
+}
+
+func TestSaveNoTempLeft(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.json")
+	for range 2 {
+		if err := Save(path, Data{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 || ents[0].Name() != "p.json" {
+		t.Fatalf("entries = %v", ents)
+	}
+}
+
+func TestLoadBad(t *testing.T) {
+	cases := map[string][]byte{
+		"corrupt": []byte("{not json"),
+		"version": []byte(`{"version": 2, "profiles": []}`),
+		"missing": []byte(`{"profiles": []}`),
+		"big":     bytes.Repeat([]byte(" "), 4<<20+1),
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "p.json")
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatal("want error")
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, content) {
+				t.Fatal("file changed")
+			}
+		})
+	}
+}
+
+func TestNormalize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	js := `{"version":1,"profiles":[
+	 {"id":"1","host":"a","port":70000,"scale":9},
+	 {"id":"2","host":""},
+	 {"id":"","host":"c"},
+	 {"id":"1","host":"dup"},
+	 {"id":"3","host":"d","port":-1,"scale":-1},
+	 {"id":"4","host":"e","port":65535,"scale":3}]}`
+	if err := os.WriteFile(path, []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Profile{
+		{ID: "1", Host: "a"},
+		{ID: "3", Host: "d"},
+		{ID: "4", Host: "e", Port: 65535, Scale: 3},
+	}
+	if len(d.Profiles) != len(want) {
+		t.Fatalf("profiles = %+v", d.Profiles)
+	}
+	for i := range want {
+		if d.Profiles[i] != want[i] {
+			t.Fatalf("%d: %+v != %+v", i, d.Profiles[i], want[i])
+		}
+	}
+	if d.Settings != DefaultSettings() {
+		t.Fatalf("settings = %+v", d.Settings)
+	}
+}
+
+func TestJSONKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	js := `{"version":1,"profiles":[{"id":"x","name":"N","host":"h","port":5901,"user":"u",
+	"savePassword":true,"adaptive":true,"scale":2,"lastUsed":"2026-03-04T05:06:07Z"}],
+	"settings":{"showFps":false,"showLatency":false,"showSpeed":true,"systemKeys":true}}`
+	if err := os.WriteFile(path, []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := d.Profiles[0]
+	if p.ID != "x" || p.Name != "N" || p.Host != "h" || p.Port != 5901 || p.User != "u" ||
+		!p.SavePassword || !p.Adaptive || p.Scale != 2 ||
+		!p.LastUsed.Equal(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)) {
+		t.Fatalf("profile = %+v", p)
+	}
+	if d.Settings != (Settings{ShowFPS: false, ShowLatency: false, ShowSpeed: true, SystemKeys: true}) {
+		t.Fatalf("settings = %+v", d.Settings)
+	}
+}
+
+func TestAddressTitle(t *testing.T) {
+	cases := []struct {
+		p    Profile
+		addr string
+	}{
+		{Profile{Host: "mac.local"}, "mac.local"},
+		{Profile{Host: "mac.local", Port: 5900}, "mac.local"},
+		{Profile{Host: "mac.local", Port: 9002}, "mac.local:9002"},
+		{Profile{Host: "fe80::1", Port: 9002}, "[fe80::1]:9002"},
+		{Profile{Host: "fe80::1"}, "[fe80::1]"},
+	}
+	for _, c := range cases {
+		if got := c.p.Address(); got != c.addr {
+			t.Errorf("Address(%+v) = %q, want %q", c.p, got, c.addr)
+		}
+		if got := c.p.Title(); got != c.addr {
+			t.Errorf("Title(%+v) = %q, want %q", c.p, got, c.addr)
+		}
+	}
+	if got := (Profile{Name: "书房", Host: "h"}).Title(); got != "书房" {
+		t.Errorf("Title = %q", got)
+	}
+	if (Profile{}).EffectivePort() != 5900 || (Profile{Port: 7}).EffectivePort() != 7 {
+		t.Error("EffectivePort")
+	}
+}
+
+func TestNewID(t *testing.T) {
+	a, b := NewID(), NewID()
+	if a == b || len(a) != 32 || strings.Trim(a, "0123456789abcdef") != "" {
+		t.Fatalf("ids = %q %q", a, b)
+	}
+}
+
+func TestNoPasswordField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	d := Data{Profiles: []Profile{{ID: "a", Host: "h", User: "u", SavePassword: true}}}
+	if err := Save(path, d); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// savePassword 是布尔开关，不是密码本身，故检查 "password" 的键时排除它。
+	s := strings.ReplaceAll(strings.ToLower(string(raw)), "savepassword", "")
+	if strings.Contains(s, "password") {
+		t.Fatalf("出现 password 字段:\n%s", raw)
+	}
+}

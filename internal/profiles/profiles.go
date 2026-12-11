@@ -1,0 +1,190 @@
+// Package profiles 负责保存的设备列表和全局偏好的读写。
+// 本包不处理密码，配置文件里不会出现密码。
+package profiles
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+const (
+	currentVersion = 1
+	defaultPort    = 5900
+	maxFileSize    = 4 << 20
+)
+
+// Profile 是一台保存的 Mac。
+type Profile struct {
+	ID           string    `json:"id"`   // 随机生成，16 字节 crypto/rand 的十六进制
+	Name         string    `json:"name"` // 显示名，可为空（界面用 Host 代替）
+	Host         string    `json:"host"`
+	Port         int       `json:"port"` // 0 表示默认 5900
+	User         string    `json:"user"`
+	SavePassword bool      `json:"savePassword"` // 密码是否存进了凭据管理器；本包不存密码
+	Adaptive     bool      `json:"adaptive"`     // 画质：Adaptive
+	Scale        int       `json:"scale"`        // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
+	LastUsed     time.Time `json:"lastUsed,omitzero"`
+}
+
+// Settings 是全局偏好。
+type Settings struct {
+	ShowFPS     bool `json:"showFps"`
+	ShowLatency bool `json:"showLatency"`
+	ShowSpeed   bool `json:"showSpeed"`
+	SystemKeys  bool `json:"systemKeys"`
+}
+
+// DefaultSettings 返回默认偏好：三项统计都显示，系统键关闭。
+func DefaultSettings() Settings {
+	return Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true}
+}
+
+// Data 是配置文件的全部内容。
+type Data struct {
+	Version  int       `json:"version"` // 当前为 1
+	Profiles []Profile `json:"profiles"`
+	Settings Settings  `json:"settings"`
+}
+
+// NewID 生成一个新的设备 ID。
+func NewID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err) // crypto/rand 失败属于系统级故障
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// EffectivePort 返回 Port，为 0 时返回 5900。
+func (p Profile) EffectivePort() int {
+	if p.Port == 0 {
+		return defaultPort
+	}
+	return p.Port
+}
+
+// Address 返回 "host" 或 "host:port"（端口不是 0 也不是 5900 时带上），IPv6 地址加方括号。
+func (p Profile) Address() string {
+	if p.Port == 0 || p.Port == defaultPort {
+		if ip := net.ParseIP(p.Host); ip != nil && ip.To4() == nil {
+			return "[" + p.Host + "]"
+		}
+		return p.Host
+	}
+	return net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+}
+
+// Title 返回 Name，为空时返回 Address()。
+func (p Profile) Title() string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return p.Address()
+}
+
+// Load 读取 path。文件不存在时返回空列表和 DefaultSettings，不是错误。
+// 内容损坏（JSON 解析失败、Version 不认识）时返回错误，调用方决定怎么办，本包不覆盖坏文件。
+func Load(path string) (Data, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Data{Version: currentVersion, Settings: DefaultSettings()}, nil
+	}
+	if err != nil {
+		return Data{}, err
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return Data{}, err
+	}
+	if len(raw) > maxFileSize {
+		return Data{}, fmt.Errorf("profiles: %s 超过 %d 字节上限", path, maxFileSize)
+	}
+
+	// 缺省字段取默认偏好，文件里写了的再覆盖。
+	d := Data{Settings: DefaultSettings()}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return Data{}, fmt.Errorf("profiles: 解析 %s: %w", path, err)
+	}
+	if d.Version != currentVersion {
+		return Data{}, fmt.Errorf("profiles: 不支持的版本 %d", d.Version)
+	}
+	d.Profiles = normalize(d.Profiles)
+	return d, nil
+}
+
+// normalize 丢弃无效条目并修正越界字段。
+func normalize(in []Profile) []Profile {
+	out := make([]Profile, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, p := range in {
+		if p.Host == "" || p.ID == "" || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		if p.Port < 1 || p.Port > 65535 {
+			p.Port = 0
+		}
+		if p.Scale < 0 || p.Scale > 3 {
+			p.Scale = 0
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// Save 原子地写入 path：写同目录下的临时文件，fsync，再 rename 覆盖；目录不存在时创建（0700）。
+// 文件权限 0600。
+func Save(path string, d Data) error {
+	d.Version = currentVersion
+	if d.Profiles == nil {
+		d.Profiles = []Profile{}
+	}
+	raw, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp") // 创建时权限即为 0600
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
