@@ -1,0 +1,314 @@
+package ui
+
+import (
+	"encoding/json"
+	"errors"
+	"image"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/rehtt/ard/internal/hpmedia"
+	"github.com/rehtt/ard/internal/hpstream"
+	"github.com/rehtt/ard/internal/profiles"
+	"github.com/rehtt/ard/internal/session"
+)
+
+// hpRemote 是实现 videoSource 的假 Remote。
+type hpRemote struct {
+	*fakeRemote
+	video    chan hpmedia.AccessUnit
+	keyReqs  atomic.Int32
+	closeVid sync.Once
+}
+
+func newHPRemote() *hpRemote {
+	return &hpRemote{fakeRemote: newFakeRemote(), video: make(chan hpmedia.AccessUnit, 64)}
+}
+
+func (r *hpRemote) Video() <-chan hpmedia.AccessUnit { return r.video }
+func (r *hpRemote) RequestKeyframe()                 { r.keyReqs.Add(1) }
+
+func (r *hpRemote) HPStats() (hpstream.Stats, bool) {
+	return hpstream.Stats{Stage: "已应答", Datagrams: 7, Foreign: 1, AuthFail: 2, RTP: 4, AudioDatagrams: 9, Units: 3, Lost: 5, Overflow: 6}, true
+}
+
+// Close 与真实 Conn 一致：关闭后 Video channel 也关闭。
+func (r *hpRemote) Close() error {
+	_ = r.fakeRemote.Close()
+	r.closeVid.Do(func() { close(r.video) })
+	return nil
+}
+
+// fakeDecoder 按 results 依次返回；用完后重复最后一项。
+type fakeDecoder struct {
+	mu      sync.Mutex
+	calls   int
+	errAt   map[int]bool // 第 n 次（从 1 起）调用返回错误
+	w, h    int
+	closed  atomic.Int32
+	decoded chan struct{}
+}
+
+func (d *fakeDecoder) Decode([]byte) (*image.RGBA, error) {
+	d.mu.Lock()
+	d.calls++
+	n := d.calls
+	d.mu.Unlock()
+	if d.decoded != nil {
+		d.decoded <- struct{}{}
+	}
+	if d.errAt[n] {
+		return nil, errors.New("坏帧")
+	}
+	return image.NewRGBA(image.Rect(0, 0, d.w, d.h)), nil
+}
+func (d *fakeDecoder) Close() { d.closed.Add(1) }
+func (d *fakeDecoder) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.calls
+}
+
+func useDecoder(t *testing.T, d *fakeDecoder, err error) *atomic.Int32 {
+	t.Helper()
+	var made atomic.Int32
+	old := newVideoDecoder
+	newVideoDecoder = func() (videoDecoder, error) {
+		made.Add(1)
+		if err != nil {
+			return nil, err
+		}
+		return d, nil
+	}
+	t.Cleanup(func() { newVideoDecoder = old })
+	return &made
+}
+
+func hpProfile() profiles.Profile {
+	p := devProfile()
+	p.HighPerformance = true
+	return p
+}
+
+func connectHP(t *testing.T, dec *fakeDecoder) (*ui.Tester, *hpRemote, dialCall) {
+	t.Helper()
+	useDecoder(t, dec, nil)
+	tt, dialed, reply := setupWith(t, newFakeStore(hpProfile()))
+	r := newHPRemote()
+	reply <- func() (Remote, error) { return r, nil }
+	doubleClick(t, tt, "mac.local")
+	got := waitDial(t, tt, dialed)
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	return tt, r, got
+}
+
+func TestHPFrameUpdatesPicture(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48}
+	tt, r, got := connectHP(t, dec)
+	defer tt.Close()
+	if !got.hp || got.adaptive {
+		t.Fatalf("应以高性能拨号：%+v", got)
+	}
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "画面尺寸更新", func() bool { return tt.HasText("64×48") })
+}
+
+// 假 remote 不清理 Rects/Resized/Layout：UI 侧也不能用 Framebuffer 盖住解码画面。
+func TestHPIgnoresFramebufferUpdates(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48}
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "画面尺寸更新", func() bool { return tt.HasText("64×48") })
+	r.updates <- session.Update{
+		Rects:   []image.Rectangle{r.fb.Rect},
+		Resized: true,
+		Layout:  &session.Layout{PixelWidth: 8, PixelHeight: 6},
+	}
+	// 再送一个更新确保上一个已被读 goroutine 处理完。
+	r.updates <- session.Update{}
+	for i := 0; i < 50; i++ {
+		tt.Frame()
+	}
+	if tt.HasText("8×6") || !tt.HasText("64×48") {
+		t.Fatalf("画面不应被帧缓冲替换：%q", tt.Texts())
+	}
+}
+
+func TestHPDiagnosticLine(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48, errAt: map[int]bool{1: true}}
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	r.video <- hpmedia.AccessUnit{{0x41, 0}}
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "诊断行", func() bool {
+		return tt.HasText("HP：已应答 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9 · 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
+	})
+}
+
+func TestHPDecodeErrorRequestsKeyframe(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48, errAt: map[int]bool{1: true, 2: true, 3: true}}
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	for i := 0; i < 3; i++ {
+		r.video <- hpmedia.AccessUnit{{0x41, byte(i)}}
+	}
+	until(t, tt, "请求了关键帧", func() bool { return r.keyReqs.Load() == 3 })
+	if !tt.HasExactText("断开") {
+		t.Fatal("解码出错不应断开会话")
+	}
+	r.video <- hpmedia.AccessUnit{{0x65, 9}}
+	until(t, tt, "恢复出画面", func() bool { return tt.HasText("64×48") })
+}
+
+// 主线程不 pump 时，Post 最多挂一个。
+func TestHPSlotCoalesces(t *testing.T) {
+	l := &latestFrame{}
+	a, b := image.NewRGBA(image.Rect(0, 0, 1, 1)), image.NewRGBA(image.Rect(0, 0, 2, 2))
+	if !l.put(a) {
+		t.Fatal("空槽第一次 put 应返回 true")
+	}
+	if l.put(b) {
+		t.Fatal("槽非空时不应再 Post")
+	}
+	if got := l.take(); got != b {
+		t.Fatal("应取到最新一帧")
+	}
+	if l.take() != nil || !l.put(a) {
+		t.Fatal("取走后槽应为空")
+	}
+}
+
+// 连续送很多帧而不运行主线程帧循环，之后一次 pump 只显示最新一帧。
+func TestHPManyFramesNoBacklog(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48, decoded: make(chan struct{}, 200)}
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	const n = 50
+	for i := 0; i < n; i++ {
+		r.video <- hpmedia.AccessUnit{{0x41, byte(i)}}
+	}
+	for dec.count() < n {
+		runtimeYield()
+	}
+	until(t, tt, "最新一帧显示", func() bool { return tt.HasText("64×48") })
+}
+
+func TestHPDecoderFailureNoDial(t *testing.T) {
+	made := useDecoder(t, nil, errors.New("缺少 avcodec-62.dll"))
+	tt, dialed, _ := setupWith(t, newFakeStore(hpProfile()))
+	defer tt.Close()
+	doubleClick(t, tt, "mac.local")
+	until(t, tt, "连接失败", func() bool { return tt.HasText("连接失败：缺少 avcodec-62.dll") })
+	select {
+	case <-dialed:
+		t.Fatal("解码器失败时不应拨号")
+	default:
+	}
+	if made.Load() != 1 {
+		t.Fatalf("解码器工厂调用次数 %d", made.Load())
+	}
+}
+
+func TestHPDialFailureClosesDecoder(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48}
+	useDecoder(t, dec, nil)
+	tt, dialed, reply := setupWith(t, newFakeStore(hpProfile()))
+	defer tt.Close()
+	reply <- func() (Remote, error) { return nil, errors.New("拒绝") }
+	doubleClick(t, tt, "mac.local")
+	waitDial(t, tt, dialed)
+	until(t, tt, "连接失败", func() bool { return tt.HasText("连接失败：拒绝") })
+	if dec.closed.Load() != 1 {
+		t.Fatalf("拨号失败应关闭解码器，实际 %d", dec.closed.Load())
+	}
+}
+
+func TestHPDisconnectClosesDecoder(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48}
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "画面", func() bool { return tt.HasText("64×48") })
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "解码器已关闭", func() bool { return dec.closed.Load() == 1 })
+	until(t, tt, "设备页", func() bool { return tt.HasExactText("保存的设备") })
+	if r.closes.Load() == 0 {
+		t.Fatal("应关闭 Remote")
+	}
+}
+
+func TestHPNoScaleButton(t *testing.T) {
+	dec := &fakeDecoder{w: 64, h: 48}
+	tt, _, _ := connectHP(t, dec)
+	defer tt.Close()
+	if _, ok := tt.Find("缩放"); ok {
+		t.Fatal("高性能会话不应有缩放按钮")
+	}
+	if _, ok := tt.Find("显示器"); ok {
+		t.Fatal("高性能会话不应有显示器按钮")
+	}
+	// 标准会话仍有缩放按钮。
+	tt2, _ := connectOK(t)
+	defer tt2.Close()
+	if _, ok := tt2.Find("缩放"); !ok {
+		t.Fatal("标准会话应有缩放按钮")
+	}
+}
+
+func TestEditQualityThreeWay(t *testing.T) {
+	for _, c := range []struct {
+		click   string
+		adp, hp bool
+	}{{"Adaptive", true, false}, {"高性能", false, true}, {"无损", false, false}} {
+		st := newFakeStore(devProfile())
+		tt, _, _ := setupWith(t, st)
+		menuPick(t, tt, "mac.local", "配置…")
+		if err := tt.Click(c.click); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.Click("保存"); err != nil {
+			t.Fatal(err)
+		}
+		d := untilSaved(t, tt, st, "保存画质", func(d profiles.Data) bool { return len(d.Profiles) == 1 })
+		if p := d.Profiles[0]; p.Adaptive != c.adp || p.HighPerformance != c.hp {
+			t.Fatalf("点 %s：%+v", c.click, p)
+		}
+		tt.Close()
+	}
+	// 表单层校验：互斥，且两个都为真的旧数据按高性能显示。
+	for _, c := range []struct {
+		q       int
+		adp, hp bool
+	}{{0, false, false}, {1, true, false}, {2, false, true}} {
+		f := newEditForm(devProfile(), false)
+		f.quality.Set(c.q)
+		p, msg := f.validate()
+		if msg != "" || p.Adaptive != c.adp || p.HighPerformance != c.hp {
+			t.Fatalf("quality=%d：%+v %q", c.q, p, msg)
+		}
+	}
+	both := devProfile()
+	both.Adaptive, both.HighPerformance = true, true
+	if q := newEditForm(both, false).quality.Peek(); q != 2 {
+		t.Fatalf("两个都为真应按高性能处理，实际 %d", q)
+	}
+}
+
+func TestHighPerformanceJSONRoundTrip(t *testing.T) {
+	b, err := json.Marshal(profiles.Profile{ID: "x", HighPerformance: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p profiles.Profile
+	if err := json.Unmarshal(b, &p); err != nil || !p.HighPerformance {
+		t.Fatalf("%s %v", b, err)
+	}
+}
+
+func runtimeYield() { runtime.Gosched() }

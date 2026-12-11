@@ -74,7 +74,10 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 		save: ui.NewSignal(p.SavePassword), scale: ui.NewSignal(p.Scale),
 		quality: ui.NewSignal(0), err: ui.NewSignal(""),
 	}
-	if p.Adaptive {
+	switch {
+	case p.HighPerformance:
+		f.quality.Set(2)
+	case p.Adaptive:
 		f.quality.Set(1)
 	}
 	return f
@@ -97,6 +100,7 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	}
 	p.Port = port
 	p.Adaptive = f.quality.Peek() == 1
+	p.HighPerformance = f.quality.Peek() == 2
 	p.Scale = min(max(f.scale.Peek(), 0), len(scaleChoices)-1)
 	return p, ""
 }
@@ -116,7 +120,7 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 	ui.TextInput(f.user).Placeholder("用户名").Label("用户名")
 	ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label("密码")
 	ui.Checkbox(f.save, "保存密码")
-	ui.Segmented(f.quality, "无损", "Adaptive").Label("画质")
+	ui.Segmented(f.quality, "无损", "Adaptive", "高性能").Label("画质")
 	labels := make([]string, len(scaleChoices))
 	for i, ch := range scaleChoices {
 		labels[i] = ch.label

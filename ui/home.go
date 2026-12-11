@@ -9,11 +9,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/rehtt/ard/decode"
 	"github.com/rehtt/ard/internal/frames"
+	"github.com/rehtt/ard/internal/hpmedia"
+	"github.com/rehtt/ard/internal/hpstream"
 	"github.com/rehtt/ard/internal/input"
 	"github.com/rehtt/ard/internal/profiles"
 	"github.com/rehtt/ard/internal/remote"
@@ -41,6 +45,101 @@ type Remote interface {
 	Close() error
 }
 
+// videoDecoder 是高性能会话用的 H.264 解码器；测试中替换工厂。
+type videoDecoder interface {
+	Decode(annexB []byte) (*image.RGBA, error)
+	Close()
+}
+
+// newVideoDecoder 创建解码器。失败时错误已说明需要哪些 DLL。
+var newVideoDecoder = func() (videoDecoder, error) {
+	d, err := decode.NewH264()
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// videoSource 是高性能会话的 Remote 额外提供的接口：完整访问单元和关键帧请求。
+type videoSource interface {
+	Video() <-chan hpmedia.AccessUnit
+	RequestKeyframe()
+}
+
+// hpStatser 是高性能会话的 Remote 额外提供的接口：媒体流诊断计数。
+type hpStatser interface {
+	HPStats() (hpstream.Stats, bool)
+}
+
+// hpDiag 是解码 goroutine 的计数，解码 goroutine 写、主线程读。
+type hpDiag struct {
+	calls, errs, images atomic.Uint64
+	mu                  sync.Mutex
+	lastErr             string
+}
+
+func (d *hpDiag) setErr(err error) {
+	text := []rune(err.Error())
+	if len(text) > 80 {
+		text = text[:80]
+	}
+	d.mu.Lock()
+	d.lastErr = string(text)
+	d.mu.Unlock()
+}
+
+func (d *hpDiag) lastError() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastErr
+}
+
+// diagText 拼出高性能会话的诊断行；不含密钥、码流内容和地址。
+func diagText(st hpstream.Stats, d *hpDiag) string {
+	s := fmt.Sprintf("HP：%s · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
+		st.Stage, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.Units, st.Lost, st.Overflow,
+		d.calls.Load(), d.images.Load(), d.errs.Load())
+	if e := d.lastError(); e != "" {
+		s += " · 错误：" + e
+	}
+	return s
+}
+
+// refreshDiag 刷新高性能会话的诊断行；标准会话什么也不做。
+func (a *activeSession) refreshDiag() {
+	if !a.hp {
+		return
+	}
+	if hs, ok := a.remote.(hpStatser); ok {
+		if st, ok := hs.HPStats(); ok {
+			a.diag.Set(diagText(st, a.hpDiag))
+		}
+	}
+}
+
+// latestFrame 是解码 goroutine 到主线程的“最新一帧”槽：后来的覆盖先前的。
+type latestFrame struct {
+	mu  sync.Mutex
+	img *image.RGBA
+}
+
+// put 放入新图，返回槽原来是否为空（为空时调用方需要 Post 一次取帧）。
+func (l *latestFrame) put(img *image.RGBA) (wasEmpty bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	wasEmpty = l.img == nil
+	l.img = img
+	return wasEmpty
+}
+
+func (l *latestFrame) take() *image.RGBA {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	img := l.img
+	l.img = nil
+	return img
+}
+
 // Dialer 建立连接并完成认证。ctx 取消时应尽快返回。
 type Dialer func(ctx context.Context, host string, port int, user, password string, opts session.Options) (Remote, error)
 
@@ -62,6 +161,9 @@ type activeSession struct {
 	info   *ui.Signal[string] // 顶栏文字：名字和分辨率
 	name   string
 	closed bool
+	hp     bool // 高性能会话：画面来自解码器，不用帧缓冲
+	hpDiag *hpDiag
+	diag   *ui.Signal[string] // 高性能会话的诊断行，空串表示还没有
 
 	stats       *ui.Signal[statsText]
 	frameCount  int
@@ -331,6 +433,7 @@ var memoryUsage = func() uint64 {
 func (a *activeSession) startStats(c *ui.Context) {
 	a.startedAt = c.Now()
 	a.lastBytes, _ = a.remote.BytesRead()
+	a.refreshDiag()
 	var tick func()
 	tick = func() {
 		if a.closed {
@@ -357,6 +460,7 @@ func (a *activeSession) startStats(c *ui.Context) {
 			memory:   formatMemory(memoryUsage()),
 		})
 		a.frameCount = 0
+		a.refreshDiag()
 		a.cancelStats = c.After(time.Second, tick)
 	}
 	a.cancelStats = c.After(time.Second, tick)
@@ -452,7 +556,8 @@ func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
 
 // requestScale 请求系数 f，与上一次请求相同则不发。只在主线程调用。
 func (a *activeSession) requestScale(f float64) {
-	if a.closed || f == a.lastReq {
+	// 高性能会话里缩放的行为未验证（留给 4c），不发请求。
+	if a.closed || a.hp || f == a.lastReq {
 		return
 	}
 	a.lastReq = f
@@ -698,9 +803,18 @@ func App(dial Dialer, store Store) func() {
 			}
 		})
 
-		start := func(r Remote) {
+		start := func(r Remote, dec videoDecoder) {
+			src, isHP := r.(videoSource)
+			if !isHP && dec != nil {
+				dec.Close()
+				dec = nil
+			}
+			hp := isHP && dec != nil
 			a := &activeSession{
 				remote:      r,
+				hp:          hp,
+				hpDiag:      &hpDiag{},
+				diag:        ui.NewSignal(""),
 				stats:       ui.NewSignal(statsText{}),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
@@ -759,6 +873,42 @@ func App(dial Dialer, store Store) func() {
 					}
 				}
 			}
+			if hp {
+				// 解码 goroutine 独占解码器；channel 关闭（Remote 关闭）后释放它并退出。
+				slot := &latestFrame{}
+				takeVideo := func() {
+					if a.closed {
+						return
+					}
+					if img := slot.take(); img != nil {
+						a.bitmap.Update(img)
+						a.frameCount++
+						// 4b 里解码尺寸等于布局像素尺寸；4c 降分辨率后鼠标坐标换算要另行处理。
+						a.fbSize.Set(img.Rect.Size())
+						a.info.Set(fmt.Sprintf("%s %d×%d", a.name, img.Rect.Dx(), img.Rect.Dy()))
+					}
+				}
+				diag := a.hpDiag
+				go func() {
+					defer dec.Close()
+					for unit := range src.Video() {
+						diag.calls.Add(1)
+						img, err := dec.Decode(hpmedia.AnnexB(unit))
+						if err != nil {
+							diag.errs.Add(1)
+							diag.setErr(err)
+							src.RequestKeyframe()
+							continue
+						}
+						if img != nil {
+							diag.images.Add(1)
+						}
+						if img != nil && slot.put(img) {
+							c.Post(takeVideo)
+						}
+					}
+				}()
+			}
 			go func() {
 				for {
 					u, err := r.ReadUpdate()
@@ -784,7 +934,7 @@ func App(dial Dialer, store Store) func() {
 					if len(u.Cursors) > 0 || u.Layout != nil {
 						c.Post(func() { a.updateCursor(u.Cursors, u.Layout) })
 					}
-					if len(u.Rects) > 0 || u.Resized {
+					if !hp && (len(u.Rects) > 0 || u.Resized) {
 						fb := r.Framebuffer()
 						dirty := u.Rects
 						if u.Resized {
@@ -802,20 +952,42 @@ func App(dial Dialer, store Store) func() {
 
 		// dialProfile 用 pw 拨号。saveAfter 为真时，连接成功后才保存密码。
 		dialProfile := func(p profiles.Profile, pw string, saveAfter bool) {
-			opts := session.Options{Adaptive: p.Adaptive}
+			opts := session.Options{Adaptive: p.Adaptive && !p.HighPerformance, HighPerformance: p.HighPerformance}
 			errText.Set("")
 			connecting.Set(true)
 			go func() {
+				// 高性能：拨号前先建解码器，失败就不拨号，也不退回标准模式。
+				var dec videoDecoder
+				if p.HighPerformance {
+					d, derr := newVideoDecoder()
+					if derr != nil {
+						c.Post(func() {
+							if viewGone {
+								return
+							}
+							connecting.Set(false)
+							errText.Set("连接失败：" + derr.Error())
+						})
+						return
+					}
+					dec = d
+				}
 				r, err := dial(dialCtx, p.Host, p.EffectivePort(), p.User, pw, opts)
 				c.Post(func() {
 					if viewGone {
 						if err == nil {
 							_ = r.Close()
 						}
+						if dec != nil {
+							dec.Close()
+						}
 						return
 					}
 					connecting.Set(false)
 					if err != nil {
+						if dec != nil {
+							dec.Close()
+						}
 						errText.Set("连接失败：" + err.Error())
 						return
 					}
@@ -831,7 +1003,7 @@ func App(dial Dialer, store Store) func() {
 							q.SavePassword = true
 						}
 					})
-					start(r)
+					start(r, dec)
 				})
 			}()
 		}
@@ -945,13 +1117,24 @@ func App(dial Dialer, store Store) func() {
 					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
 					ui.Spacer()
 					if a := current.Peek(); a != nil {
-						ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
-						a.scaleMenuButton(scaleSel)
+						if !a.hp { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
+							ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
+							a.scaleMenuButton(scaleSel)
+						}
 						a.statsMenuButton(show)
 						a.systemKeysMenuButton(systemKeys, userSetKeys)
 						a.presetButton(presetKeys)
 					}
 					ui.Button("断开").OnClick(disconnect)
+				})
+				// 高性能会话的诊断行，放在顶栏下面，不遮挡画面。
+				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && a.diag.Get() != "" }, func() {
+					ui.Text(func() string {
+						if a := current.Get(); a != nil && a.hp {
+							return a.diag.Get()
+						}
+						return ""
+					}).Style(s.FontSize(11), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
 				})
 				ui.Dynamic(func() {
 					a := current.Peek()

@@ -3,12 +3,16 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync/atomic"
 	"time"
 
+	"github.com/rehtt/ard/internal/hpmedia"
+	"github.com/rehtt/ard/internal/hpstream"
 	"github.com/rehtt/ard/internal/session"
 	"github.com/rehtt/ard/internal/tcpinfo"
 )
@@ -18,6 +22,8 @@ type Conn struct {
 	*session.Session
 	conn net.Conn
 	rd   *countReader
+	// stream 只在高性能会话里非空。
+	stream *hpstream.Stream
 }
 
 // countReader 累计从连接读到的字节数，只包装 Read。
@@ -35,7 +41,69 @@ func (r *countReader) Read(p []byte) (int, error) {
 // BytesRead 返回从连接累计读到的字节数（含认证阶段），单调递增。
 func (c *Conn) BytesRead() (uint64, bool) { return c.rd.n.Load(), true }
 
-func (c *Conn) Close() error { return c.conn.Close() }
+// Close 先关 TCP，再停媒体流，返回第一个错误。
+func (c *Conn) Close() error {
+	err := c.conn.Close()
+	if c.stream != nil {
+		if e := c.stream.Close(); err == nil {
+			err = e
+		}
+	}
+	return err
+}
+
+// ReadUpdate 读一条服务端更新。高性能会话里先交给媒体流处理（出错就作为读错误返回），
+// 再清掉帧缓冲相关字段：这种会话的帧缓冲是空白的，不能盖住解码出来的画面。
+func (c *Conn) ReadUpdate() (session.Update, error) {
+	u, err := c.Session.ReadUpdate()
+	if err != nil || c.stream == nil {
+		return u, err
+	}
+	if err := c.stream.Feed(u); err != nil {
+		return session.Update{}, err
+	}
+	return clearFramebuffer(u), nil
+}
+
+// clearFramebuffer 去掉更新里的矩形和尺寸变化标记。
+func clearFramebuffer(u session.Update) session.Update {
+	u.Rects, u.Resized = nil, false
+	return u
+}
+
+// Video 返回高性能会话的访问单元 channel；标准会话返回 nil。
+func (c *Conn) Video() <-chan hpmedia.AccessUnit {
+	if c.stream == nil {
+		return nil
+	}
+	return c.stream.Video()
+}
+
+// HPStats 返回高性能会话的媒体流计数；标准会话返回 false。
+func (c *Conn) HPStats() (hpstream.Stats, bool) {
+	if c.stream == nil {
+		return hpstream.Stats{}, false
+	}
+	return c.stream.Stats(), true
+}
+
+// RequestKeyframe 请求 Mac 发关键帧；标准会话里什么也不做。
+func (c *Conn) RequestKeyframe() {
+	if c.stream != nil {
+		c.stream.RequestKeyframe()
+	}
+}
+
+// hpRemoteIP 取 TCP 连接对端的 IPv4 地址；媒体流只在 IPv4 上监听。
+func hpRemoteIP(conn net.Conn) (netip.Addr, error) {
+	tcp, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if ok {
+		if ip, ok := netip.AddrFromSlice(tcp.IP); ok && ip.Unmap().Is4() {
+			return ip.Unmap(), nil
+		}
+	}
+	return netip.Addr{}, errors.New("高性能模式只支持 IPv4 地址")
+}
 
 func (c *Conn) RTT() (time.Duration, bool) { return tcpinfo.RTT(c.conn) }
 
@@ -59,6 +127,15 @@ func DialWith(ctx context.Context, host string, port int, user, password string,
 		_ = conn.Close()
 		return nil, fmt.Errorf("设置超时：%w", err)
 	}
+	var ip netip.Addr
+	if opts.HighPerformance {
+		var err error
+		if ip, err = hpRemoteIP(conn); err != nil {
+			stop()
+			_ = conn.Close()
+			return nil, err
+		}
+	}
 	rd := &countReader{Conn: conn}
 	sess, err := session.ConnectWith(rd, user, password, opts)
 	if err == nil {
@@ -73,5 +150,12 @@ func DialWith(ctx context.Context, host string, port int, user, password string,
 		// ctx 已取消，连接已被关闭。
 		return nil, ctx.Err()
 	}
-	return &Conn{Session: sess, conn: conn, rd: rd}, nil
+	c := &Conn{Session: sess, conn: conn, rd: rd}
+	if opts.HighPerformance {
+		if c.stream, err = hpstream.New(ip, sess.SendMediaConfiguration); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	return c, nil
 }

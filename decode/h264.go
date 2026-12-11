@@ -195,13 +195,29 @@ func (d *H264) Decode(annexB []byte) (*image.RGBA, error) {
 	// av_new_packet 分配了 data；这里是 C 内存，直接拷入。
 	data := *(*unsafe.Pointer)(unsafe.Add(d.pkt, offPacketData))
 	copy(unsafe.Slice((*byte)(data), len(annexB)), annexB)
-	r := avcodecFns.SendPacket(d.ctx, d.pkt)
-	// send_packet 已接管/复制数据；这里释放包内部缓冲，保留包结构复用。
-	avcodecFns.PacketUnref(d.pkt)
-	if r < 0 && r != errEAGAIN {
-		return nil, fmt.Errorf("送入数据包失败：%s", errText(r))
-	}
+	// 无论怎样都要在返回前释放包内部缓冲，保留包结构复用。
+	defer avcodecFns.PacketUnref(d.pkt)
 	var out *image.RGBA
+	r := avcodecFns.SendPacket(d.ctx, d.pkt)
+	if r == errEAGAIN {
+		// 解码器输出已满，这个包没有被接受：先取走输出，再把同一个包重送一次。
+		var err error
+		if out, err = d.drain(nil); err != nil {
+			return out, err
+		}
+		r = avcodecFns.SendPacket(d.ctx, d.pkt)
+		if r == errEAGAIN {
+			return out, errors.New("送入数据包失败：解码器重送后仍然繁忙")
+		}
+	}
+	if r < 0 {
+		return out, fmt.Errorf("送入数据包失败：%s", errText(r))
+	}
+	return d.drain(out)
+}
+
+// drain 取走解码器当前所有输出，返回最后一张图；out 是之前已取到的图。
+func (d *H264) drain(out *image.RGBA) (*image.RGBA, error) {
 	for {
 		r := avcodecFns.ReceiveFrame(d.ctx, d.frame)
 		if r == errEAGAIN || r == errEOF {

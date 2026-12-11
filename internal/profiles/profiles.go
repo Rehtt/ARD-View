@@ -25,15 +25,17 @@ const (
 
 // Profile 是一台保存的 Mac。
 type Profile struct {
-	ID           string    `json:"id"`   // 随机生成，16 字节 crypto/rand 的十六进制
-	Name         string    `json:"name"` // 显示名，可为空（界面用 Host 代替）
-	Host         string    `json:"host"`
-	Port         int       `json:"port"` // 0 表示默认 5900
-	User         string    `json:"user"`
-	SavePassword bool      `json:"savePassword"` // 密码是否存进了凭据管理器；本包不存密码
-	Adaptive     bool      `json:"adaptive"`     // 画质：Adaptive
-	Scale        int       `json:"scale"`        // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
-	LastUsed     time.Time `json:"lastUsed,omitzero"`
+	ID           string `json:"id"`   // 随机生成，16 字节 crypto/rand 的十六进制
+	Name         string `json:"name"` // 显示名，可为空（界面用 Host 代替）
+	Host         string `json:"host"`
+	Port         int    `json:"port"` // 0 表示默认 5900
+	User         string `json:"user"`
+	SavePassword bool   `json:"savePassword"` // 密码是否存进了凭据管理器；本包不存密码
+	Adaptive     bool   `json:"adaptive"`     // 画质：Adaptive
+	// HighPerformance 画质：高性能（UDP 媒体流 + H.264）；与 Adaptive 互斥，同时为真时界面按高性能处理。
+	HighPerformance bool      `json:"highPerformance"`
+	Scale           int       `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
+	LastUsed        time.Time `json:"lastUsed,omitzero"`
 }
 
 // Settings 是全局偏好。
