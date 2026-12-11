@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ffmpeg:
+    name: FFmpeg DLL
+    runs-on: ubuntu-latest
+    # 与本地开发环境一致，用 Arch 的 mingw-w64-gcc 和 winpthreads 许可文件路径
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 FFmpeg 产物
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-dist
+          key: ffmpeg-${{ hashFiles('tools/ffmpeg/build.sh') }}
+
+      - name: 安装依赖
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: pacman -Syu --noconfirm --needed gcc mingw-w64-gcc nasm make diffutils curl
+
+      - name: 下载源码并编译
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          version="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' tools/ffmpeg/build.sh)"
+          mkdir -p build/ffmpeg-dl
+          curl -fsSL -o "build/ffmpeg-dl/ffmpeg-${version}.tar.xz" \
+            "https://ffmpeg.org/releases/ffmpeg-${version}.tar.xz"
+          bash tools/ffmpeg/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-dist
+          path: build/ffmpeg-dist
+          if-no-files-found: error
+
+  release:
+    name: 构建并发布
+    needs: ffmpeg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # actions/checkout 拿到的 tag 可能不是注释 tag 对象，重新拉取以读取 tag 消息
+      - name: 读取 tag 消息
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [ "$(git cat-file -t "refs/tags/${TAG}")" != "tag" ]; then
+            echo "::error::${TAG} 是轻量 tag，请用 git tag -a 创建带消息的 tag"
+            exit 1
+          fi
+          git for-each-ref "refs/tags/${TAG}" --format='%(contents:subject)' > "$RUNNER_TEMP/title.txt"
+          git for-each-ref "refs/tags/${TAG}" --format='%(contents:body)' > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/title.txt" "$RUNNER_TEMP/notes.md"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 测试
+        run: |
+          go vet ./...
+          make test
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-dist
+          path: resources/windows-amd64
+
+      - name: 打包
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          go tool mygo build -platform windows/amd64 -skip-installer -version "$TAG" -o dist
+          dir=dist/windows-amd64
+          cp LICENSE "$dir/LICENSE.txt"
+          cp README.md "$dir/README.md"
+          zipname="ARD-Viewer-${TAG}-windows-amd64.zip"
+          (cd "$dir" && zip -r "../../${zipname}" .)
+          sha256sum "$zipname" > "${zipname}.sha256"
+          unzip -l "$zipname"
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" \
+            --title "$(cat "$RUNNER_TEMP/title.txt")" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${prerelease[@]}" \
+            ARD-Viewer-*-windows-amd64.zip*
