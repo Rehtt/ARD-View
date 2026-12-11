@@ -30,7 +30,8 @@ const (
 var OpeningMode = [4]uint16{OpeningPixelW, OpeningPixelH, OpeningPointW, OpeningPointH}
 
 // DisplayConfiguration 生成 SetDisplayConfiguration（0x1d），一个虚拟显示器。
-// pixelW×pixelH 为后备像素，pointW×pointH 为逻辑尺寸（2x 时像素为点的两倍）；dynamic 为假用于开场配置。
+// pixelW×pixelH 为后备像素，pointW×pointH 为逻辑尺寸（2x 时像素为点的两倍）；dynamic 为假用于开场配置（display_flags=0、display_type=0），
+// 为真用于会话中途的动态分辨率请求（display_flags=1、display_type=4）。
 //
 // 描述符：+0x00 u16 描述符长度，+0x02 名字（120 字节，补零），+0x7a u32 display_flags（位 0 动态分辨率），
 // +0x7e u32 display_type，+0x82/+0x86 f32 物理毫米，+0x8a/+0x8e u32 最大尺寸，+0x92/+0x94 u16 当前/首选模式，
@@ -59,7 +60,11 @@ func DisplayConfiguration(pixelW, pixelH, pointW, pointH uint16, dynamic bool) [
 		flags = 1
 	}
 	d = be.AppendUint32(d, flags)
-	d = be.AppendUint32(d, 0) // display_type
+	var displayType uint32 // 开场配置为 0；动态描述符为 4
+	if dynamic {
+		displayType = 4
+	}
+	d = be.AppendUint32(d, displayType)
 	mm := func(px uint16) uint32 { return math.Float32bits(float32(float64(px) * mmPerPixel)) }
 	d = be.AppendUint32(d, mm(maxW))
 	d = be.AppendUint32(d, mm(maxH))

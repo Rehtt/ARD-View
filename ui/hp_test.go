@@ -157,7 +157,7 @@ func TestHPDiagnosticLine(t *testing.T) {
 	r.video <- hpmedia.AccessUnit{{0x41, 0}}
 	r.video <- hpmedia.AccessUnit{{0x65, 1}}
 	until(t, tt, "诊断行", func() bool {
-		return tt.HasText("HP：已应答 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9 · 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
+		return tt.HasText("HP：已应答 · 布局 0×0 · offer 0/应答 0 · 视频包 7（他处 1，认证失败 2，RTP 4）· 音频包 9 · 帧 3 · 丢包 5 · 溢出 6 · 解码 2/1/1 · 错误：坏帧")
 	})
 }
 
@@ -380,4 +380,37 @@ func TestHPHintClearsOnAudioOnly(t *testing.T) {
 	if tt.HasText(noUDPHintText) {
 		t.Fatalf("收到过数据后不应再提示：%q", tt.Texts())
 	}
+}
+
+// 高性能会话的鼠标坐标以 Mac 确认的布局为准：解码帧仍是旧尺寸时，中心点也映射到布局的中心。
+func TestHPMouseUsesLayoutSize(t *testing.T) {
+	dec := &fakeDecoder{w: 384, h: 216} // 与布局同为 16:9，模拟尚未换尺寸的旧帧
+	tt, r, _ := connectHP(t, dec)
+	defer tt.Close()
+	r.video <- hpmedia.AccessUnit{{0x65, 1}}
+	until(t, tt, "画面尺寸更新", func() bool { return tt.HasText("384×216") })
+	sendUpdate(tt, r.fakeRemote, session.Update{Layout: &session.Layout{PixelWidth: 1920, PixelHeight: 1080}})
+	box, ok := tt.Find("远程画面")
+	if !ok {
+		t.Fatal("找不到画面元素")
+	}
+	p := box.Center()
+	tt.PressButton(p, 0, 1)
+	tt.ReleaseButton(p, 0)
+	until(t, tt, "发送事件", func() bool { return len(r.events()) >= 3 })
+	ev := r.events()
+	for _, e := range ev[len(ev)-3:] {
+		if e.x < 958 || e.x > 962 || e.y < 538 || e.y > 542 {
+			t.Fatalf("坐标应约为 (960,540)：%+v", ev)
+		}
+	}
+}
+
+func TestHPDiagnosticLineResize(t *testing.T) {
+	st := &hpstream.Stats{Stage: "已应答", LayoutW: 1920, LayoutH: 1080, ResizeSent: true, Offers: 2, Answers: 3}
+	tt, _, _ := connectHPStats(t, &fakeDecoder{w: 64, h: 48}, st)
+	defer tt.Close()
+	until(t, tt, "诊断行", func() bool {
+		return tt.HasText("HP：已应答 · 布局 1920×1080（已请求降分辨率） · offer 2/应答 3 · 视频包")
+	})
 }

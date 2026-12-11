@@ -96,8 +96,12 @@ func (d *hpDiag) lastError() string {
 
 // diagText 拼出高性能会话的诊断行；不含密钥、码流内容和地址。
 func diagText(st hpstream.Stats, d *hpDiag) string {
-	s := fmt.Sprintf("HP：%s · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
-		st.Stage, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.Units, st.Lost, st.Overflow,
+	resize := ""
+	if st.ResizeSent {
+		resize = "（已请求降分辨率）"
+	}
+	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
+		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.Units, st.Lost, st.Overflow,
 		d.calls.Load(), d.images.Load(), d.errs.Load())
 	if e := d.lastError(); e != "" {
 		s += " · 错误：" + e
@@ -199,11 +203,13 @@ type activeSession struct {
 	startedAt   time.Time // 会话开始时间（c.Now()）
 	cancelStats func()
 
-	queue   *input.Queue            // 鼠标事件发送队列，由独立 goroutine 发送
-	mask    uint8                   // 当前按下的鼠标键（Apple 掩码）
-	fbSize  *ui.Signal[image.Point] // 最近一次拿到的帧尺寸，零值表示还没有帧
-	scrollX float32                 // 滚轮的小数余数（点）
-	scrollY float32
+	queue  *input.Queue            // 鼠标事件发送队列，由独立 goroutine 发送
+	mask   uint8                   // 当前按下的鼠标键（Apple 掩码）
+	fbSize *ui.Signal[image.Point] // 最近一次拿到的帧尺寸，零值表示还没有帧
+	// layoutPx 是高性能会话里 Mac 最近一次布局的像素尺寸，零值表示还没有布局；只在主线程读写。
+	layoutPx image.Point
+	scrollX  float32 // 滚轮的小数余数（点）
+	scrollY  float32
 
 	cursorCache map[uint32]*cursorShape
 	cursor      *ui.Signal[*cursorShape]
@@ -1250,6 +1256,11 @@ func (a *activeSession) bindMouse(img ui.Element) {
 		fb := a.fbSize.Peek()
 		if a.closed || fb.X == 0 || fb.Y == 0 {
 			return 0, 0, false, false
+		}
+		// 高性能会话以 Mac 确认的布局为坐标系：降分辨率过渡期间解码出的帧可能还是旧尺寸。
+		// 1x 下布局像素等于点；2x 时指针坐标按像素还是点，需要再确认。
+		if a.hp && a.layoutPx.X > 0 && a.layoutPx.Y > 0 {
+			fb = a.layoutPx
 		}
 		b := img.LayoutBounds()
 		px, py, inside = input.Contain(x, y, b.W, b.H, fb.X, fb.Y)

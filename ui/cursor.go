@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"image"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/rehtt/ard/internal/input"
@@ -17,6 +19,9 @@ func (a *activeSession) updateCursor(cursors []session.CursorImage, layout *sess
 		return
 	}
 	if layout != nil {
+		if a.hp && layout.PixelWidth > 0 && layout.PixelHeight > 0 {
+			a.layoutPx = image.Pt(layout.PixelWidth, layout.PixelHeight)
+		}
 		a.effScale = 1
 		if layout.Scale > 0 {
 			a.effScale = layout.Scale

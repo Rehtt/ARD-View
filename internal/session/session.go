@@ -321,6 +321,18 @@ func (s *Session) SendMediaConfiguration(msg []byte) error {
 	return s.send(msg)
 }
 
+// SendDisplayConfiguration 发送已构造好的 0x1d 消息（会话中途请求新的显示尺寸），不记录内容。
+// 只能在高性能会话里调用。
+func (s *Session) SendDisplayConfiguration(msg []byte) error {
+	if !s.hp {
+		return errors.New("只有高性能会话可以发送显示配置")
+	}
+	if !s.info.Accepts(0x1d) {
+		return errors.New("服务端不接受显示配置 0x1d")
+	}
+	return s.send(msg)
+}
+
 // ResendEncodings 重发高性能会话的 SetEncodings（1010 在首位）。Apple 的查看器在每次收到应答后重发同一列表。
 func (s *Session) ResendEncodings() error {
 	if !s.hp {

@@ -146,3 +146,27 @@ func TestHighPerformanceSkipsPictures(t *testing.T) {
 		}
 	}
 }
+
+func TestSendDisplayConfiguration(t *testing.T) {
+	msg := []byte{0x1d, 0, 0, 2, 9, 9}
+	got := make(chan []byte, 1)
+	sess, err := startPairOpts(t, 100, 80, 0, hpCommands(), plainMidOK(), Options{HighPerformance: true}, func(m *fakeMac) {
+		m.readN(m.rd, 0x134+4+48)
+		got <- m.readN(m.rd, len(msg))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SendDisplayConfiguration(msg); err != nil {
+		t.Fatal(err)
+	}
+	if b := <-got; !bytes.Equal(b, msg) {
+		t.Fatalf("线上的字节不符：% x", b)
+	}
+}
+
+func TestSendDisplayConfigurationRejected(t *testing.T) {
+	if err := (&Session{}).SendDisplayConfiguration([]byte{0x1d}); err == nil {
+		t.Fatal("标准会话应拒绝发送 0x1d")
+	}
+}

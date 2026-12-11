@@ -28,7 +28,7 @@ func TestDisplayConfiguration(t *testing.T) {
 	if !bytes.Equal(d[2:2+len(name)], []byte(name)) || !bytes.Equal(d[2+len(name):0x7a], make([]byte, 0x7a-2-len(name))) {
 		t.Fatal("名字或补零不符")
 	}
-	if be.Uint32(d[0x7a:]) != 1 || be.Uint32(d[0x7e:]) != 0 {
+	if be.Uint32(d[0x7a:]) != 1 || be.Uint32(d[0x7e:]) != 4 {
 		t.Fatal("display_flags 或 display_type 不符")
 	}
 	mm := func(at int) float32 { return math.Float32frombits(be.Uint32(d[at:])) }
@@ -63,6 +63,9 @@ func TestDisplayConfigurationOpening(t *testing.T) {
 	m := OpeningMode
 	opening := DisplayConfiguration(m[0], m[1], m[2], m[3], false)
 	resize := DisplayConfiguration(m[0], m[1], m[2], m[3], true)
+	if binary.BigEndian.Uint32(opening[configHead+0x7e:]) != 0 || binary.BigEndian.Uint32(resize[configHead+0x7e:]) != 4 {
+		t.Fatal("display_type 不符")
+	}
 	if len(opening) != len(resize) {
 		t.Fatal("长度不同")
 	}
@@ -71,11 +74,30 @@ func TestDisplayConfigurationOpening(t *testing.T) {
 		t.Fatal("display_flags 不符")
 	}
 	for i := range opening {
-		if (i < at || i >= at+4) && opening[i] != resize[i] {
+		if (i < at || i >= at+4) && (i < at+4 || i >= at+8) && opening[i] != resize[i] {
 			t.Fatalf("偏移 0x%x 处除 display_flags 外也不同", i)
 		}
 	}
 	if m != [4]uint16{3840, 2160, 1920, 1080} {
 		t.Fatalf("开场模式 %v", m)
+	}
+}
+
+func TestDynamicDescriptorRequirements(t *testing.T) {
+	be := binary.BigEndian
+	msg := DisplayConfiguration(1920, 1080, 1920, 1080, true)
+	d := msg[configHead:]
+	if be.Uint32(d[0x7a:])&1 != 1 || be.Uint32(d[0x7e:]) != 4 || be.Uint32(d[0x96:]) != 7 {
+		t.Fatal("display_flags、display_type 或 rotations 不符")
+	}
+	n, cur, pref := be.Uint16(d[0x9a:]), be.Uint16(d[0x92:]), be.Uint16(d[0x94:])
+	if n == 0 || cur >= n || pref >= n {
+		t.Fatalf("模式数 %d，当前 %d，首选 %d", n, cur, pref)
+	}
+	if be.Uint32(d[descriptorHead:]) != 1920 || be.Uint32(d[descriptorHead+4:]) != 1080 {
+		t.Fatal("第一个模式应是请求的尺寸")
+	}
+	if be.Uint32(d[0x8a:]) < 1920 || be.Uint32(d[0x8e:]) < 1080 {
+		t.Fatal("最大尺寸应覆盖请求尺寸")
 	}
 }

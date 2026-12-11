@@ -38,6 +38,20 @@ type Stats struct {
 	Overflow       uint64 // 队列溢出次数
 	Bytes          uint64 // 两条腿累计收到的 UDP 字节数
 	KeyReqs        uint64 // RequestKeyframe 的调用次数
+	Offers         uint64 // 已发 0x1c 的次数（含初始 offer）
+	Answers        uint64 // 收到 Mac 应答的次数
+	ResizeSent     bool   // 已发出降分辨率的 0x1d
+	LayoutW        int    // 最近一次布局的像素宽
+	LayoutH        int    // 最近一次布局的像素高
+}
+
+// Config 是 New 的参数。
+type Config struct {
+	Remote      netip.Addr
+	SendMedia   func([]byte) error // 发 0x1c
+	SendDisplay func([]byte) error // 发 0x1d；为 nil 时不降分辨率
+	// 首个应答后请求的显示尺寸（像素，1x）；0 表示不请求。
+	ResizeWidth, ResizeHeight int
 }
 
 // 协商阶段，单调递增。
@@ -70,6 +84,7 @@ type leg struct {
 // Stream 是一次高性能会话的媒体部分。
 type Stream struct {
 	remote netip.Addr
+	cfg    Config
 	send   func([]byte) error
 	offers *hpmedia.Offers
 
@@ -81,6 +96,8 @@ type Stream struct {
 	haveLayout, havePorts bool
 	audioPort, videoPort  uint16
 	offered               bool
+	offeredW, offeredH    int  // 最近一次 0x1c 用的像素尺寸
+	answered              bool // 已处理过第一个应答（降分辨率只在这时判断一次）
 
 	mu     sync.Mutex // 保护 closed 和 legs
 	closed bool
@@ -93,7 +110,10 @@ type Stream struct {
 	videoOnce sync.Once
 
 	wantKey                             atomic.Bool
-	firstSSRC                           atomic.Uint64 // 高位为 1 表示已知
+	lastSSRC                            atomic.Uint64 // 最近一个认证通过的视频 RTP 的 SSRC；高位为 1 表示已知
+	offerCount, answerCount             atomic.Uint64
+	resizeSent                          atomic.Bool
+	layoutW, layoutH                    atomic.Int64
 	rtp, lost, overflow, bytes, keyReqs atomic.Uint64
 
 	stage                                      atomic.Int32
@@ -111,15 +131,15 @@ func (s *Stream) advance(st int32) {
 	}
 }
 
-// New 生成 offer 的密钥和 SSRC。remote 是 Mac 的 IPv4 地址；send 用来发 0x1c。不绑定端口。
-func New(remote netip.Addr, send func([]byte) error) (*Stream, error) {
+// New 生成 offer 的密钥和 SSRC。cfg.Remote 是 Mac 的 IPv4 地址。不绑定端口。
+func New(cfg Config) (*Stream, error) {
 	offers, err := hpmedia.NewOffers(hpmedia.H264, 1, rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Stream{
-		remote: remote.Unmap(), send: send, offers: offers,
+		remote: cfg.Remote.Unmap(), cfg: cfg, send: cfg.SendMedia, offers: offers,
 		ctx: ctx, cancel: cancel, video: make(chan hpmedia.AccessUnit, videoQueue),
 	}, nil
 }
@@ -140,14 +160,25 @@ func (s *Stream) Stats() Stats {
 		Datagrams: s.datagrams.Load(), Foreign: s.foreign.Load(), AuthFail: s.authFail.Load(),
 		Units: s.units.Load(), AudioDatagrams: s.audio.Load(),
 		RTP: s.rtp.Load(), Lost: s.lost.Load(), Overflow: s.overflow.Load(), Bytes: s.bytes.Load(), KeyReqs: s.keyReqs.Load(),
+		Offers: s.offerCount.Load(), Answers: s.answerCount.Load(), ResizeSent: s.resizeSent.Load(),
+		LayoutW: int(s.layoutW.Load()), LayoutH: int(s.layoutH.Load()),
 	}
 }
 
 // Feed 处理一条服务端更新（只在 RFB 读 goroutine 里调用）。布局和端口到齐时：绑定两条腿、
-// 启动接收和发送 goroutine、发送 offer，一次会话只做一次。Mac 回 message 3 时返回错误。
+// 启动接收和发送 goroutine、发送 offer，只做一次。之后：
+//   - 第一个应答到达且配置了目标尺寸、与 offer 尺寸不同时，发一次动态 0x1d；
+//   - 布局的像素尺寸与最近一次 0x1c 不同时，用同一个 Offers（同样的密钥和 SSRC）按布局尺寸再发 0x1c，
+//     Mac 在布局之后停止发媒体，直到收到新的 0x1c。尺寸相同的布局不触发，所以不会循环。
+//
+// 不重新绑定端口，两条腿和发送 goroutine 一直运行。Mac 回 message 3 时返回错误。
 func (s *Stream) Feed(u session.Update) error {
+	var newW, newH int
 	if l := u.Layout; l != nil && l.PixelWidth > 0 && l.PixelHeight > 0 {
 		s.pixelW, s.pixelH, s.haveLayout = l.PixelWidth, l.PixelHeight, true
+		s.layoutW.Store(int64(l.PixelWidth))
+		s.layoutH.Store(int64(l.PixelHeight))
+		newW, newH = l.PixelWidth, l.PixelHeight
 	}
 	for _, r := range u.Media {
 		switch r.Kind {
@@ -159,7 +190,11 @@ func (s *Stream) Feed(u session.Update) error {
 			return ErrMacRefused{r.ErrKind, r.ErrSub}
 		case hpmedia.ReplyAnswer:
 			if s.offered {
+				s.answerCount.Add(1)
 				s.advance(stageAnswered)
+				if err := s.onAnswer(); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -170,11 +205,55 @@ func (s *Stream) Feed(u session.Update) error {
 			s.advance(stagePorts)
 		}
 	}
-	if s.offered || !s.haveLayout || !s.havePorts {
+	if s.offered {
+		if newW > 0 && (newW != s.offeredW || newH != s.offeredH) {
+			return s.reoffer(newW, newH)
+		}
+		return nil
+	}
+	if !s.haveLayout || !s.havePorts {
 		return nil
 	}
 	s.offered = true
 	return s.start()
+}
+
+// onAnswer 在第一个应答时判断是否请求降分辨率；整个会话最多发一次。
+func (s *Stream) onAnswer() error {
+	if s.answered {
+		return nil
+	}
+	s.answered = true
+	w, h := s.cfg.ResizeWidth, s.cfg.ResizeHeight
+	if s.cfg.SendDisplay == nil || w <= 0 || h <= 0 || (w == s.offeredW && h == s.offeredH) {
+		return nil
+	}
+	msg := hpmedia.DisplayConfiguration(uint16(w), uint16(h), uint16(w), uint16(h), true)
+	if err := s.cfg.SendDisplay(msg); err != nil {
+		return fmt.Errorf("发送显示配置：%w", err)
+	}
+	s.resizeSent.Store(true)
+	return nil
+}
+
+// reoffer 用同一个 Offers 按新尺寸再发一次 0x1c（密钥和 SSRC 不变，端口和两条腿不变）。
+func (s *Stream) reoffer(w, h int) error {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil
+	}
+	msg, err := s.offers.Configuration(uint16(w), uint16(h))
+	if err != nil {
+		return err
+	}
+	if err := s.send(msg); err != nil {
+		return fmt.Errorf("重新发送 offer：%w", err)
+	}
+	s.offeredW, s.offeredH = w, h
+	s.offerCount.Add(1)
+	return nil
 }
 
 func (s *Stream) start() error {
@@ -212,6 +291,8 @@ func (s *Stream) start() error {
 	if err := s.send(msg); err != nil {
 		return fmt.Errorf("发送 offer：%w", err)
 	}
+	s.offeredW, s.offeredH = s.pixelW, s.pixelH
+	s.offerCount.Add(1)
 	s.offerSent.Store(true)
 	s.advance(stageOffered)
 	s.mu.Lock()
@@ -285,9 +366,9 @@ func (s *Stream) videoLoop(l *leg) {
 			s.authFail.Add(1)
 			continue
 		}
-		if s.rtp.Add(1) == 1 {
-			s.firstSSRC.Store(1<<32 | uint64(h.SSRC))
-		}
+		s.rtp.Add(1)
+		// 记最近一个视频 SSRC：Mac 重启编码器后可能换 SSRC，PLI 要发给新的流。
+		s.lastSSRC.Store(1<<32 | uint64(h.SSRC))
 		unit, lost := depack.Push(h, payload)
 		if lost {
 			s.lost.Add(1)
@@ -350,7 +431,7 @@ func (s *Stream) sendLoop(audio, video *leg) {
 			sendRR()
 		case <-pli.C:
 			if s.rtp.Load() == 0 || s.wantKey.Swap(false) {
-				emit(video, hpmedia.PLI(video.ssrc, uint32(s.firstSSRC.Load())))
+				emit(video, hpmedia.PLI(video.ssrc, uint32(s.lastSSRC.Load())))
 			}
 		}
 	}

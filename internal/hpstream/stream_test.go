@@ -1,10 +1,13 @@
 package hpstream
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,19 +54,39 @@ type harness struct {
 	s    *Stream
 	mac  *fakeMac
 	sent atomic.Int32
-	wire *hpmedia.Receiver // 解 Mac 端收到的查看端 RTCP（视频腿密钥）
+
+	mu       sync.Mutex
+	offers   [][]byte          // 已发的 0x1c
+	displays [][]byte          // 已发的 0x1d
+	wire     *hpmedia.Receiver // 解 Mac 端收到的查看端 RTCP（视频腿密钥）
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, resize ...[2]int) *harness {
 	t.Helper()
 	h := &harness{}
-	s, err := New(netip.MustParseAddr("127.0.0.1"), func(msg []byte) error {
+	cfg := Config{Remote: netip.MustParseAddr("127.0.0.1"), SendMedia: func(msg []byte) error {
 		if len(msg) == 0 || msg[0] != 0x1c {
 			t.Error("0x1c 消息不符")
 		}
 		h.sent.Add(1)
+		h.mu.Lock()
+		h.offers = append(h.offers, append([]byte(nil), msg...))
+		h.mu.Unlock()
 		return nil
-	})
+	}}
+	if len(resize) > 0 {
+		cfg.ResizeWidth, cfg.ResizeHeight = resize[0][0], resize[0][1]
+		cfg.SendDisplay = func(msg []byte) error {
+			if len(msg) == 0 || msg[0] != 0x1d {
+				t.Error("0x1d 消息不符")
+			}
+			h.mu.Lock()
+			h.displays = append(h.displays, append([]byte(nil), msg...))
+			h.mu.Unlock()
+			return nil
+		}
+	}
+	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +306,7 @@ func TestFeedAfterCloseStartsNothing(t *testing.T) {
 }
 
 func TestCloseWithoutFeed(t *testing.T) {
-	s, err := New(netip.MustParseAddr("127.0.0.1"), func([]byte) error { return nil })
+	s, err := New(Config{Remote: netip.MustParseAddr("127.0.0.1"), SendMedia: func([]byte) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +323,7 @@ func TestRefusedAndOfferOnce(t *testing.T) {
 	if err := h.s.Feed(portsUpdate(1, 2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.s.Feed(layoutUpdate(10, 10)); err != nil {
+	if err := h.s.Feed(layoutUpdate(64, 48)); err != nil { // 尺寸不变的布局不再发 0x1c
 		t.Fatal(err)
 	}
 	if h.sent.Load() != 1 {
@@ -331,7 +354,7 @@ func TestPortInUse(t *testing.T) {
 }
 
 func TestSendFailureReturned(t *testing.T) {
-	s, _ := New(netip.MustParseAddr("127.0.0.1"), func([]byte) error { return errors.New("boom") })
+	s, _ := New(Config{Remote: netip.MustParseAddr("127.0.0.1"), SendMedia: func([]byte) error { return errors.New("boom") }})
 	defer func() { _ = s.Close() }()
 	err := func() error {
 		if err := s.Feed(layoutUpdate(64, 48)); err != nil {
@@ -390,5 +413,176 @@ func TestDiagnosticCounters(t *testing.T) {
 	waitFor(t, "计数", func() bool {
 		st := h.s.Stats()
 		return st.AudioDatagrams == 1 && st.Datagrams == 3 && st.Foreign == 1 && st.AuthFail == 1 && st.Units == 1 && st.RTP == 1
+	})
+}
+
+func answerUpdate() session.Update {
+	return session.Update{Media: []hpmedia.Reply{{Kind: hpmedia.ReplyAnswer}}}
+}
+
+func (h *harness) counts() (offers, displays int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.offers), len(h.displays)
+}
+
+func feed(t *testing.T, s *Stream, u session.Update) {
+	t.Helper()
+	if err := s.Feed(u); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0x1c 里视频 offer 的像素尺寸无法直接读出，这里只比较消息本身：同一个 Offers 在同尺寸下生成的 0x1c
+// 与初始 offer 字节一致（密钥、SSRC、UUID 不变）。
+func TestResizeFlow(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin() // 初始布局 64×48
+	if o, d := h.counts(); o != 1 || d != 0 {
+		t.Fatalf("初始：0x1c %d，0x1d %d", o, d)
+	}
+	feed(t, h.s, answerUpdate())
+	if o, d := h.counts(); o != 1 || d != 1 {
+		t.Fatalf("应答后：0x1c %d，0x1d %d", o, d)
+	}
+	h.mu.Lock()
+	msg := h.displays[0]
+	h.mu.Unlock()
+	be := binary.BigEndian
+	d := msg[0x0c:]
+	if be.Uint32(d[0x7a:]) != 1 || be.Uint32(d[0x7e:]) != 4 || be.Uint32(d[0x9c:]) != 1920 || be.Uint32(d[0x9c+4:]) != 1080 {
+		t.Fatal("动态 0x1d 的字段不符")
+	}
+	if !h.s.Stats().ResizeSent {
+		t.Fatal("ResizeSent 应为真")
+	}
+	feed(t, h.s, layoutUpdate(1920, 1080))
+	if o, d := h.counts(); o != 2 || d != 1 {
+		t.Fatalf("布局后：0x1c %d，0x1d %d", o, d)
+	}
+	h.mu.Lock()
+	if bytes.Equal(h.offers[0], h.offers[1]) {
+		t.Error("再发的 0x1c 应带新尺寸")
+	}
+	if !bytes.Equal(h.offers[0][0x14:0x24], h.offers[1][0x14:0x24]) || !bytes.Equal(h.offers[0][0x24:0x80], h.offers[1][0x24:0x80]) {
+		t.Error("再发的 0x1c 应沿用 UUID 和音频密钥")
+	}
+	h.mu.Unlock()
+	feed(t, h.s, layoutUpdate(1920, 1080))
+	feed(t, h.s, answerUpdate())
+	feed(t, h.s, answerUpdate())
+	if o, d := h.counts(); o != 2 || d != 1 {
+		t.Fatalf("重复后：0x1c %d，0x1d %d", o, d)
+	}
+	st := h.s.Stats()
+	if st.Offers != 2 || st.Answers != 3 || st.LayoutW != 1920 || st.LayoutH != 1080 || st.Stage != "已应答" {
+		t.Fatalf("计数不符：%+v", st)
+	}
+}
+
+func TestResizeMacPicksOtherSize(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	feed(t, h.s, answerUpdate())
+	feed(t, h.s, layoutUpdate(1600, 900))
+	feed(t, h.s, layoutUpdate(1600, 900))
+	if o, d := h.counts(); o != 2 || d != 1 {
+		t.Fatalf("0x1c %d，0x1d %d", o, d)
+	}
+	if st := h.s.Stats(); st.LayoutW != 1600 || st.LayoutH != 900 {
+		t.Fatalf("布局尺寸 %+v", st)
+	}
+}
+
+func TestNoResizeWhenDisabled(t *testing.T) {
+	h := newHarness(t)
+	h.begin()
+	feed(t, h.s, answerUpdate())
+	if _, d := h.counts(); d != 0 || h.s.Stats().ResizeSent {
+		t.Fatal("未配置时不应发 0x1d")
+	}
+	// 请求尺寸与 offer 尺寸相同也不发。
+	h2 := newHarness(t, [2]int{64, 48})
+	h2.begin()
+	feed(t, h2.s, answerUpdate())
+	if _, d := h2.counts(); d != 0 {
+		t.Fatal("尺寸相同不应发 0x1d")
+	}
+	// SendDisplay 为 nil 时不发。
+	h3 := newHarness(t, [2]int{1920, 1080})
+	h3.s.cfg.SendDisplay = nil
+	h3.begin()
+	feed(t, h3.s, answerUpdate())
+	if h3.s.Stats().ResizeSent {
+		t.Fatal("SendDisplay 为 nil 时不应发 0x1d")
+	}
+}
+
+func TestResizeSendFailureReturned(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.s.cfg.SendDisplay = func([]byte) error { return errors.New("boom") }
+	h.begin()
+	if err := h.s.Feed(answerUpdate()); err == nil || !strings.Contains(err.Error(), "显示配置") {
+		t.Fatalf("应返回发送错误：%v", err)
+	}
+}
+
+// 重新 offer 后 Mac 换 SSRC：视频继续，PLI 发给新 SSRC，RR 不中断。
+func TestReofferNewSSRC(t *testing.T) {
+	h := newHarness(t, [2]int{1920, 1080})
+	h.begin()
+	h.mac.frame(true, 1)
+	recvUnit(t, h.s)
+	readUntil := func(what string, ok func(buf []byte) bool) {
+		t.Helper()
+		_ = h.mac.conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		buf := make([]byte, 2048)
+		for {
+			n, _, err := h.mac.conn.ReadFromUDP(buf)
+			if err != nil {
+				t.Fatalf("等待%s：%v", what, err)
+			}
+			if ok(buf[:n]) {
+				return
+			}
+		}
+	}
+	// 视频腿的 RR：认证后的 RTCP 类型 201。音频腿的报文用别的密钥，认证失败被跳过。
+	isVideoRR := func(b []byte) bool {
+		if !hpmedia.IsRTCP(b) {
+			return false
+		}
+		typ, err := h.wire.RTCP(b)
+		return err == nil && typ == 201
+	}
+	readUntil("重新 offer 前的 RR", isVideoRR)
+	feed(t, h.s, answerUpdate())
+	feed(t, h.s, layoutUpdate(1920, 1080))
+	readUntil("重新 offer 后的 RR", isVideoRR)
+
+	h.mac.ssrc, h.mac.seq = 0x12345678, 5000
+	h.mac.frame(true, 2)
+	if u := recvUnit(t, h.s); u[0][1] != 2 {
+		t.Fatalf("新 SSRC 的访问单元不符：%x", u)
+	}
+	h.mac.frame(false, 3)
+	if u := recvUnit(t, h.s); u[0][1] != 3 {
+		t.Fatalf("新 SSRC 的 P 帧不符：%x", u)
+	}
+	vk := h.s.offers.VideoKeys()
+	dec, err := srtp.CreateContext(vk.ViewerToServer[:32], vk.ViewerToServer[32:], srtp.ProtectionProfileAes256CmHmacSha1_80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.RequestKeyframe()
+	readUntil("新 SSRC 的 PLI", func(b []byte) bool {
+		if !hpmedia.IsRTCP(b) {
+			return false
+		}
+		plain, err := dec.DecryptRTCP(nil, b, nil)
+		if err != nil || len(plain) < 12 || plain[1] != 206 {
+			return false
+		}
+		return binary.BigEndian.Uint32(plain[8:]) == 0x12345678
 	})
 }

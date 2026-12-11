@@ -17,6 +17,12 @@ import (
 	"github.com/rehtt/ard/internal/tcpinfo"
 )
 
+// 高性能会话首个应答后请求的显示尺寸（像素，1x）。本步固定为 1920×1080，以后改为跟随窗口。
+const (
+	hpResizeWidth  = 1920
+	hpResizeHeight = 1080
+)
+
 // Conn 是已建立的会话，Close 同时关闭底层连接。
 type Conn struct {
 	*session.Session
@@ -152,7 +158,10 @@ func DialWith(ctx context.Context, host string, port int, user, password string,
 	}
 	c := &Conn{Session: sess, conn: conn, rd: rd}
 	if opts.HighPerformance {
-		if c.stream, err = hpstream.New(ip, sess.SendMediaConfiguration); err != nil {
+		if c.stream, err = hpstream.New(hpstream.Config{
+			Remote: ip, SendMedia: sess.SendMediaConfiguration, SendDisplay: sess.SendDisplayConfiguration,
+			ResizeWidth: hpResizeWidth, ResizeHeight: hpResizeHeight,
+		}); err != nil {
 			_ = conn.Close()
 			return nil, err
 		}
