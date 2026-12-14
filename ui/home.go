@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"image"
 	"math"
@@ -23,6 +25,7 @@ import (
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/internal/winhook"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,7 +45,7 @@ type Remote interface {
 	// SetDisplay 选择一块物理显示器；all 为真时选全部显示器组合。
 	SetDisplay(all bool, id uint32) error
 	FetchPasteboard() error
-	SendPasteboardText(text string) error
+	SendPasteboard(content session.PasteboardContent) error
 	Close() error
 }
 
@@ -344,8 +347,8 @@ type activeSession struct {
 	img     ui.Element         // 画面元素，切换预设后把焦点还给它
 	boxSize ui.Reader[ui.Size] // 画面元素的 DIP 尺寸
 
-	lastClip string                // 上次同步的剪贴板文本（已归一化换行），只在主线程读写
-	clip     *latestSender[string] // 剪贴板发送 goroutine 的待发槽
+	lastClip clipKey                                  // 上次同步的剪贴板内容，只在主线程读写
+	clip     *latestSender[session.PasteboardContent] // 剪贴板发送 goroutine 的待发槽
 
 	scaler    *latestSender[float64] // 缩放请求发送 goroutine 的待发槽
 	scaleSel  ui.Reader[int]         // 缩放选择，属于 App
@@ -419,33 +422,86 @@ func (c *latestSender[T]) take() *T {
 	return p
 }
 
+// pasteboardOf 取出更新里要同步的文本和图片；文本超限时只取图片。
+func pasteboardOf(u session.Update) (string, []byte) {
+	text := ""
+	if u.Pasteboard != nil && !u.PasteboardTooLarge {
+		text = *u.Pasteboard
+	}
+	return text, u.PasteboardPNG
+}
+
 // normClip 把 CRLF 换成 LF，仅用于比较。
 func normClip(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
-// pushLocal 读本地剪贴板，与上次同步的文本不同就交给发送 goroutine。
+// maxClipPNG 是同步的图片上限，比整条剪贴板的 16 MB 少一些，给文本和归档头部留余量。
+const maxClipPNG = 15 << 20
+
+// pngSignature 是 PNG 文件的开头 8 字节。
+const pngSignature = "\x89PNG\r\n\x1a\n"
+
+// clipKey 标识一次同步的剪贴板内容，用于防回环：文本已归一化换行，png 是图片的 sha256。
+type clipKey struct {
+	text string
+	png  [32]byte // 没有图片时为零值
+}
+
+func newClipKey(text string, png []byte) clipKey {
+	k := clipKey{text: normClip(text)}
+	if len(png) > 0 {
+		k.png = sha256.Sum256(png)
+	}
+	return k
+}
+
+// localPNG 读本地剪贴板里的图片。没有 PNG 表示、读取失败、不是 PNG 或超过上限时返回 nil。
+func localPNG(c *ui.Context) []byte {
+	cb := c.Clipboard()
+	if !slices.Contains(cb.Formats(), transfer.PNG) {
+		return nil // 不读，避免每次激活都转码位图
+	}
+	png, err := cb.Data(transfer.PNG).Read(transfer.PNG)
+	if err != nil || len(png) > maxClipPNG || !bytes.HasPrefix(png, []byte(pngSignature)) {
+		return nil
+	}
+	return png
+}
+
+// pushLocal 读本地剪贴板的文本和图片，与上次同步的内容不同就交给发送 goroutine。
 func (a *activeSession) pushLocal(c *ui.Context) {
 	if a.closed {
 		return
 	}
-	text := c.Clipboard().Text()
-	if text == "" {
+	content := session.PasteboardContent{Text: c.Clipboard().Text(), PNG: localPNG(c)}
+	if content.Text == "" && content.PNG == nil {
 		return
 	}
-	if n := normClip(text); n != a.lastClip {
-		a.lastClip = n
-		a.clip.put(text)
+	if k := newClipKey(content.Text, content.PNG); k != a.lastClip {
+		a.lastClip = k
+		a.clip.put(content)
 	}
 }
 
-// pullRemote 把 Mac 发来的文本写入本地剪贴板，与上次同步的文本相同或为空则跳过。
-func (a *activeSession) pullRemote(c *ui.Context, text string) {
-	if a.closed || text == "" {
+// pullRemote 把 Mac 发来的文本和图片写入本地剪贴板，与上次同步的内容相同或都为空则跳过。
+// 只有文本时用 SetText；有图片时文本和 PNG 一起写入。
+func (a *activeSession) pullRemote(c *ui.Context, text string, png []byte) {
+	if a.closed || (text == "" && len(png) == 0) {
 		return
 	}
-	if n := normClip(text); n != a.lastClip {
-		a.lastClip = n
-		c.Clipboard().SetText(text)
+	k := newClipKey(text, png)
+	if k == a.lastClip {
+		return
 	}
+	a.lastClip = k
+	if len(png) == 0 {
+		c.Clipboard().SetText(text)
+		return
+	}
+	reps := []transfer.Representation{transfer.Bytes(transfer.PNG, png)}
+	if text != "" {
+		reps = append([]transfer.Representation{transfer.Bytes(transfer.Text, []byte(text))}, reps...)
+	}
+	c.Clipboard().SetData(transfer.New(transfer.NewItem(reps...)))
 }
 
 // bindClipboard 在会话开始和窗口重新激活时把本地剪贴板推给 Mac。
@@ -1103,7 +1159,7 @@ func App(dial Dialer, store Store) func() {
 				stats:       ui.NewSignal(statsText{}),
 				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
 				queue:       input.NewQueue(r),
-				clip:        newLatestSender[string](),
+				clip:        newLatestSender[session.PasteboardContent](),
 				scaler:      newLatestSender[float64](),
 				displayer:   newLatestSender[displayChoice](),
 				displayN:    ui.NewSignal(0),
@@ -1137,7 +1193,7 @@ func App(dial Dialer, store Store) func() {
 					_ = r.Close()
 				}
 			}()
-			go a.clip.run(r.SendPasteboardText)
+			go a.clip.run(r.SendPasteboard)
 			go a.scaler.run(r.SetServerScaling)
 			if rs, ok := r.(hpResizer); ok && hp {
 				a.resizer = newLatestSender[image.Point]()
@@ -1226,9 +1282,8 @@ func App(dial Dialer, store Store) func() {
 						// Mac 剪贴板变化，请求内容；Mac 不接受时出错，忽略。
 						_ = r.FetchPasteboard()
 					}
-					if u.Pasteboard != nil && !u.PasteboardTooLarge {
-						text := *u.Pasteboard
-						c.Post(func() { a.pullRemote(c, text) })
+					if text, png := pasteboardOf(u); text != "" || len(png) > 0 {
+						c.Post(func() { a.pullRemote(c, text, png) })
 					}
 					if len(u.Cursors) > 0 || u.Layout != nil {
 						c.Post(func() { a.updateCursor(u.Cursors, u.Layout) })

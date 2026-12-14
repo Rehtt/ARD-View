@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/png"
 	"math"
 	"runtime"
 	"slices"
@@ -19,6 +22,7 @@ import (
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/internal/winhook"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,9 +44,9 @@ type fakeRemote struct {
 	bytes   uint64
 	bytesOK bool
 
-	fetches int       // FetchPasteboard 调用次数
-	clips   []string  // SendPasteboardText 收到的文本
-	scales  []float64 // SetServerScaling 收到的系数
+	fetches int                         // FetchPasteboard 调用次数
+	clips   []session.PasteboardContent // SendPasteboard 收到的内容
+	scales  []float64                   // SetServerScaling 收到的系数
 
 	displayCalls []displayCall // SetDisplay 的调用
 }
@@ -54,10 +58,10 @@ func (f *fakeRemote) FetchPasteboard() error {
 	return nil
 }
 
-func (f *fakeRemote) SendPasteboardText(text string) error {
+func (f *fakeRemote) SendPasteboard(content session.PasteboardContent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.clips = append(f.clips, text)
+	f.clips = append(f.clips, content)
 	return nil
 }
 
@@ -99,10 +103,23 @@ func (f *fakeRemote) fetchCount() int {
 	return f.fetches
 }
 
-func (f *fakeRemote) sentClips() []string {
+func (f *fakeRemote) sentContents() []session.PasteboardContent {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]string(nil), f.clips...)
+	return append([]session.PasteboardContent(nil), f.clips...)
+}
+
+// sentClips 返回发出内容的文本；有图片时测试失败，供纯文本测试使用。
+func (f *fakeRemote) sentClips(t *testing.T) []string {
+	t.Helper()
+	var texts []string
+	for _, c := range f.sentContents() {
+		if len(c.PNG) != 0 {
+			t.Fatalf("纯文本测试不应发出图片：%+v", c)
+		}
+		texts = append(texts, c.Text)
+	}
+	return texts
 }
 
 func (f *fakeRemote) BytesRead() (uint64, bool) {
@@ -1334,8 +1351,8 @@ func connectClip(t *testing.T, clip string) (*ui.Tester, *fakeRemote) {
 
 func waitClips(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...string) {
 	t.Helper()
-	until(t, tt, "剪贴板发送", func() bool { return len(r.sentClips()) >= len(want) })
-	if got := r.sentClips(); !slices.Equal(got, want) {
+	until(t, tt, "剪贴板发送", func() bool { return len(r.sentContents()) >= len(want) })
+	if got := r.sentClips(t); !slices.Equal(got, want) {
 		t.Fatalf("发出的剪贴板 = %q，期望 %q", got, want)
 	}
 }
@@ -1457,7 +1474,7 @@ func TestClipboardDisconnect(t *testing.T) {
 		tt.Frame()
 		runtime.Gosched()
 	}
-	if got := r.sentClips(); len(got) != 0 {
+	if got := r.sentClips(t); len(got) != 0 {
 		t.Fatalf("断开后不应再发送，实际：%q", got)
 	}
 }
@@ -2636,4 +2653,166 @@ func TestPresetMacKeysInstallFails(t *testing.T) {
 		t.Fatal("安装失败时开关应保持关闭")
 	}
 	clickPreset(t, tt, "Mac 键位")
+}
+
+// testPNG 生成一张 2×2 的 PNG，shade 不同则内容不同。
+func testPNG(t *testing.T, shade uint8) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for i := 0; i < 4; i++ {
+		img.Set(i%2, i/2, color.RGBA{R: shade, G: uint8(i * 60), B: 200, A: 255})
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// pngData 构造本地剪贴板数据：text 非空时同时放文本。
+func pngData(text string, img []byte) transfer.Data {
+	reps := []transfer.Representation{transfer.Bytes(transfer.PNG, img)}
+	if text != "" {
+		reps = append(reps, transfer.Bytes(transfer.Text, []byte(text)))
+	}
+	return transfer.New(transfer.NewItem(reps...))
+}
+
+// localClipPNG 读 Tester 剪贴板里的 PNG，没有时返回 nil。
+func localClipPNG(tt *ui.Tester) []byte {
+	b, err := tt.ClipboardData().Read(transfer.PNG)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// waitContents 等发出的内容达到 want 的数量并逐项比较。
+func waitContents(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...session.PasteboardContent) {
+	t.Helper()
+	until(t, tt, "剪贴板发送", func() bool { return len(r.sentContents()) >= len(want) })
+	got := r.sentContents()
+	if len(got) != len(want) {
+		t.Fatalf("发出 %d 条剪贴板，期望 %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].Text != want[i].Text || !bytes.Equal(got[i].PNG, want[i].PNG) {
+			t.Fatalf("第 %d 条剪贴板 = 文本 %q 图片 %d 字节，期望 文本 %q 图片 %d 字节",
+				i, got[i].Text, len(got[i].PNG), want[i].Text, len(want[i].PNG))
+		}
+	}
+}
+
+// syncPointContents 发出一条一定会发送的文本，证明之前的请求都已处理，并核对全部发出内容。
+func syncPointContents(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...session.PasteboardContent) {
+	t.Helper()
+	tt.SetWindowActive(false)
+	tt.SetClipboard("同步点")
+	tt.SetWindowActive(true)
+	waitContents(t, tt, r, append(want, session.PasteboardContent{Text: "同步点"})...)
+}
+
+func TestClipboardMacToLocalPNGOnly(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 1)
+	sendUpdate(tt, r, session.Update{PasteboardPNG: img})
+	if got := localClipPNG(tt); !bytes.Equal(got, img) {
+		t.Fatalf("本地剪贴板图片 = %d 字节，期望 %d", len(got), len(img))
+	}
+	if tt.Clipboard() != "" {
+		t.Fatalf("仅图片不应有文本，实际 %q", tt.Clipboard())
+	}
+	syncPointContents(t, tt, r)
+}
+
+func TestClipboardMacToLocalTextAndPNG(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 2)
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("文字"), PasteboardPNG: img})
+	if got := localClipPNG(tt); !bytes.Equal(got, img) {
+		t.Fatalf("本地剪贴板图片 = %d 字节，期望 %d", len(got), len(img))
+	}
+	if tt.Clipboard() != "文字" {
+		t.Fatalf("本地剪贴板文本 = %q", tt.Clipboard())
+	}
+}
+
+func TestClipboardMacToLocalTooLargeTextWithPNG(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 3)
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("不该写入"), PasteboardTooLarge: true, PasteboardPNG: img})
+	if got := localClipPNG(tt); !bytes.Equal(got, img) {
+		t.Fatalf("本地剪贴板图片 = %d 字节，期望 %d", len(got), len(img))
+	}
+	if tt.Clipboard() != "" {
+		t.Fatalf("超限文本不应写入，实际 %q", tt.Clipboard())
+	}
+}
+
+func TestClipboardMacToLocalSamePNGSkipped(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 4)
+	sendUpdate(tt, r, session.Update{PasteboardPNG: img})
+	tt.SetClipboard("别的")
+	sendUpdate(tt, r, session.Update{PasteboardPNG: img})
+	if got := tt.Clipboard(); got != "别的" {
+		t.Fatalf("相同图片不应重写，剪贴板 = %q", got)
+	}
+}
+
+func TestClipboardLocalToMacPNG(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 5)
+	tt.SetWindowActive(false)
+	tt.SetClipboardData(pngData("", img))
+	tt.SetWindowActive(true)
+	waitContents(t, tt, r, session.PasteboardContent{PNG: img})
+	reactivate(tt) // 没变，不再发送
+	syncPointContents(t, tt, r, session.PasteboardContent{PNG: img})
+}
+
+func TestClipboardLocalToMacTextAndPNG(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 6)
+	tt.SetWindowActive(false)
+	tt.SetClipboardData(pngData("图文", img))
+	tt.SetWindowActive(true)
+	want := session.PasteboardContent{Text: "图文", PNG: img}
+	waitContents(t, tt, r, want)
+	reactivate(tt)
+	syncPointContents(t, tt, r, want)
+}
+
+func TestClipboardLocalToMacBadPNGDropped(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	// 非 PNG 数据：只发文本。
+	tt.SetWindowActive(false)
+	tt.SetClipboardData(pngData("只要文本", []byte("不是图片")))
+	tt.SetWindowActive(true)
+	waitContents(t, tt, r, session.PasteboardContent{Text: "只要文本"})
+	// 超过上限的图片：丢弃，只发文本。
+	big := append([]byte(pngSignature), make([]byte, maxClipPNG)...)
+	tt.SetWindowActive(false)
+	tt.SetClipboardData(pngData("大图文本", big))
+	tt.SetWindowActive(true)
+	// 先等它发出：待发槽只保留最新一条，紧接着推同步点会覆盖它。
+	want := []session.PasteboardContent{{Text: "只要文本"}, {Text: "大图文本"}}
+	waitContents(t, tt, r, want...)
+	syncPointContents(t, tt, r, want...)
+}
+
+func TestClipboardPNGLoop(t *testing.T) {
+	tt, r := connectClip(t, "")
+	defer tt.Close()
+	img := testPNG(t, 7)
+	sendUpdate(tt, r, session.Update{PasteboardPNG: img})
+	reactivate(tt) // Mac 发来的图片写入本地后，激活不回发
+	syncPointContents(t, tt, r)
 }
