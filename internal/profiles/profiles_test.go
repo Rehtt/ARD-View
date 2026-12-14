@@ -18,7 +18,7 @@ func TestLoadMissing(t *testing.T) {
 	if len(d.Profiles) != 0 {
 		t.Fatalf("profiles = %v", d.Profiles)
 	}
-	if d.Settings != (Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, ShowDuration: true, ShowMemory: true, SystemKeys: false}) {
+	if d.Settings != DefaultSettings() {
 		t.Fatalf("settings = %+v", d.Settings)
 	}
 }
@@ -167,7 +167,7 @@ func TestJSONKeys(t *testing.T) {
 		!p.LastUsed.Equal(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)) {
 		t.Fatalf("profile = %+v", p)
 	}
-	if d.Settings != (Settings{ShowFPS: false, ShowLatency: false, ShowSpeed: true, ShowDuration: true, ShowMemory: true, SystemKeys: true}) {
+	if d.Settings != (Settings{ShowFPS: false, ShowLatency: false, ShowSpeed: true, ShowDuration: true, ShowMemory: true, SystemKeys: true, ClipboardToMac: true, ClipboardFromMac: true}) {
 		t.Fatalf("settings = %+v", d.Settings)
 	}
 }
@@ -233,7 +233,7 @@ func TestOldSettingsGetDurationMemoryDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Settings{ShowLatency: true, ShowDuration: true, ShowMemory: true, SystemKeys: true}
+	want := Settings{ShowLatency: true, ShowDuration: true, ShowMemory: true, SystemKeys: true, ClipboardToMac: true, ClipboardFromMac: true}
 	if d.Settings != want {
 		t.Fatalf("settings = %+v，期望 %+v", d.Settings, want)
 	}
@@ -243,5 +243,34 @@ func TestOldSettingsGetDurationMemoryDefault(t *testing.T) {
 	d2, err := Load(path)
 	if err != nil || d2.Settings != want {
 		t.Fatalf("往返后 %+v, %v", d2.Settings, err)
+	}
+}
+
+func TestNewSettingsFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	// 旧配置缺新字段：剪贴板两项默认 true，CtrlAsCommand 为 false。
+	if err := os.WriteFile(path, []byte(`{"version":1,"profiles":[],"settings":{"showFps":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Settings.ClipboardToMac || !d.Settings.ClipboardFromMac || d.Settings.CtrlAsCommand {
+		t.Fatalf("旧配置默认值错误：%+v", d.Settings)
+	}
+	// 新字段往返。
+	d.Settings.ClipboardToMac = false
+	d.Settings.ClipboardFromMac = false
+	d.Settings.CtrlAsCommand = true
+	if err := Save(path, d); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2.Settings.ClipboardToMac || d2.Settings.ClipboardFromMac || !d2.Settings.CtrlAsCommand {
+		t.Fatalf("往返后 %+v", d2.Settings)
 	}
 }

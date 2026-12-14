@@ -50,11 +50,18 @@ type Settings struct {
 	SystemKeys    bool `json:"systemKeys"`
 	ShowDebug     bool `json:"showDebug"` // 高性能会话显示诊断行，默认隐藏
 	ReverseScroll bool `json:"reverseScroll"`
+	// ClipboardToMac / ClipboardFromMac 分别控制本机→Mac、Mac→本机方向的剪贴板同步。
+	ClipboardToMac   bool `json:"clipboardToMac"`
+	ClipboardFromMac bool `json:"clipboardFromMac"`
+	// CtrlAsCommand 为 true 表示键位预设"Ctrl→⌘"，false 表示"Mac 键位"。
+	CtrlAsCommand bool `json:"ctrlAsCommand"`
 }
 
-// DefaultSettings 返回默认偏好：五项统计都显示，系统键关闭。
+// DefaultSettings 返回默认偏好：五项统计都显示，剪贴板两个方向都同步，
+// 系统键、滚轮反向、Ctrl→⌘ 都关闭（键位预设为"Mac 键位"）。
 func DefaultSettings() Settings {
-	return Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, ShowDuration: true, ShowMemory: true}
+	return Settings{ShowFPS: true, ShowLatency: true, ShowSpeed: true, ShowDuration: true, ShowMemory: true,
+		ClipboardToMac: true, ClipboardFromMac: true}
 }
 
 // Data 是配置文件的全部内容。

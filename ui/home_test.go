@@ -1624,11 +1624,15 @@ func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := connect()
+	// 预设会保存：重连后仍是 Ctrl→⌘，系统键按保存的开关恢复；切回 Mac 键位再检查 Win 键映射。
+	if !tt.HasExactText("Ctrl→⌘") {
+		t.Fatalf("重连后应保持 Ctrl→⌘：%q", tt.Texts())
+	}
+	clickPreset(t, tt, "Ctrl→⌘")
 	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
 		t.Fatal("重连后应继续吞")
 	}
 	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe7, true}})
-	clickPreset(t, tt, "Mac 键位")
 	if h.installs != 2 || !keysChecked(t, tt) {
 		t.Fatal("重连后开关应保持打开")
 	}
@@ -2379,7 +2383,10 @@ func TestSystemKeysToggleSavedAndRestored(t *testing.T) {
 		t.Fatalf("进入会话后应安装钩子，实际 %d 次", h2.installs)
 	}
 	withFrame(t, tt2, r2, 200, 100)
-	clickPreset(t, tt2, "Mac 键位")
+	// 保存的预设是 Ctrl→⌘，新会话不自动开系统键，只按保存的开关设置。
+	if !tt2.HasExactText("Ctrl→⌘") {
+		t.Fatalf("新会话应恢复 Ctrl→⌘：%q", tt2.Texts())
+	}
 	if _, ok := h2.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
 		t.Fatal("恢复的偏好应让钩子生效")
 	}
@@ -2815,4 +2822,232 @@ func TestClipboardPNGLoop(t *testing.T) {
 	sendUpdate(tt, r, session.Update{PasteboardPNG: img})
 	reactivate(tt) // Mac 发来的图片写入本地后，激活不回发
 	syncPointContents(t, tt, r)
+}
+
+// clipMenu 打开“输入 > 剪贴板”子菜单，返回两项的勾选状态，然后收起菜单。
+func clipMenu(t *testing.T, tt *ui.Tester) (toMac, fromMac bool) {
+	t.Helper()
+	if err := tt.Click("输入"); err != nil {
+		t.Fatal(err)
+	}
+	m := tt.SystemMenu()
+	if m == nil {
+		t.Fatal("菜单未打开")
+	}
+	for _, it := range m.Items {
+		if it.Label != "剪贴板" {
+			continue
+		}
+		for _, sub := range it.Submenu.Items {
+			switch sub.Label {
+			case "本机 → Mac":
+				toMac = sub.Checked
+			case "Mac → 本机":
+				fromMac = sub.Checked
+			}
+		}
+		tt.Key(0, ui.KeyEscape)
+		return
+	}
+	t.Fatal("找不到“剪贴板”子菜单")
+	return
+}
+
+// clickClip 点“输入 > 剪贴板”里的一项。
+func clickClip(t *testing.T, tt *ui.Tester, item string) {
+	t.Helper()
+	if err := tt.Click("输入"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("剪贴板", item); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClipboardMenuDefaultsChecked(t *testing.T) {
+	tt, _ := connectOK(t)
+	defer tt.Close()
+	if to, from := clipMenu(t, tt); !to || !from {
+		t.Fatalf("默认两项都应勾选，实际 %v %v", to, from)
+	}
+}
+
+func TestClipboardToMacSwitch(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	clickClip(t, tt, "本机 → Mac")
+	d := untilSaved(t, tt, st, "保存本机→Mac", func(d profiles.Data) bool { return !d.Settings.ClipboardToMac })
+	if !d.Settings.ClipboardFromMac {
+		t.Fatalf("另一项不应变：%+v", d.Settings)
+	}
+	if to, from := clipMenu(t, tt); to || !from {
+		t.Fatalf("勾选状态 %v %v", to, from)
+	}
+	// 关闭后重新激活不发送。
+	tt.SetWindowActive(false)
+	tt.SetClipboard("关闭期间")
+	tt.SetWindowActive(true)
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if got := r.sentClips(t); len(got) != 0 {
+		t.Fatalf("关闭后不应发送，实际 %q", got)
+	}
+	// 重新打开后不立即推送，下一次激活才发送。
+	clickClip(t, tt, "本机 → Mac")
+	untilSaved(t, tt, st, "保存重新打开", func(d profiles.Data) bool { return d.Settings.ClipboardToMac })
+	if got := r.sentClips(t); len(got) != 0 {
+		t.Fatalf("重新打开不应立即发送，实际 %q", got)
+	}
+	reactivate(tt)
+	waitClips(t, tt, r, "关闭期间")
+}
+
+func TestClipboardFromMacSwitch(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	clickClip(t, tt, "Mac → 本机")
+	d := untilSaved(t, tt, st, "保存Mac→本机", func(d profiles.Data) bool { return !d.Settings.ClipboardFromMac })
+	if !d.Settings.ClipboardToMac {
+		t.Fatalf("另一项不应变：%+v", d.Settings)
+	}
+	sendUpdate(tt, r, session.Update{MiscStatus: []uint16{2}})
+	if r.fetchCount() != 0 {
+		t.Fatalf("关闭后不应 fetch，次数 %d", r.fetchCount())
+	}
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("来自 Mac")})
+	if got := tt.Clipboard(); got != "" {
+		t.Fatalf("关闭后不应写本地，实际 %q", got)
+	}
+	clickClip(t, tt, "Mac → 本机")
+	untilSaved(t, tt, st, "保存重新打开", func(d profiles.Data) bool { return d.Settings.ClipboardFromMac })
+	sendUpdate(tt, r, session.Update{MiscStatus: []uint16{2}})
+	if r.fetchCount() != 1 {
+		t.Fatalf("重新打开后应 fetch，次数 %d", r.fetchCount())
+	}
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("来自 Mac")})
+	if got := tt.Clipboard(); got != "来自 Mac" {
+		t.Fatalf("重新打开后应写本地，实际 %q", got)
+	}
+}
+
+func TestClipboardSwitchesRestoredFromSettings(t *testing.T) {
+	st := newFakeStore(devProfile())
+	st.data.Settings.ClipboardToMac = false
+	st.data.Settings.ClipboardFromMac = false
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	tt.SetClipboard("本地")
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	if to, from := clipMenu(t, tt); to || from {
+		t.Fatalf("应恢复为都不勾选，实际 %v %v", to, from)
+	}
+	sendUpdate(tt, r, session.Update{MiscStatus: []uint16{2}})
+	sendUpdate(tt, r, session.Update{Pasteboard: ptr("来自 Mac")})
+	if r.fetchCount() != 0 || tt.Clipboard() != "本地" {
+		t.Fatalf("两个方向都应关闭：fetch %d，剪贴板 %q", r.fetchCount(), tt.Clipboard())
+	}
+	reactivate(tt)
+	for i := 0; i < 200; i++ {
+		tt.Frame()
+		runtime.Gosched()
+	}
+	if got := r.sentClips(t); len(got) != 0 {
+		t.Fatalf("不应发送，实际 %q", got)
+	}
+}
+
+func TestPresetSavedAndRestored(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, st, r := presetKeysSetup(t)
+	clickPreset(t, tt, "Mac 键位")
+	d := untilSaved(t, tt, st, "保存预设", func(d profiles.Data) bool { return d.Settings.CtrlAsCommand })
+	tt.Close()
+	_ = r
+
+	// 带保存的预设和系统键开关启动：新会话是 Ctrl→⌘，系统键按保存的值（关），Ctrl+C 按 PresetMac 发送。
+	st2 := newFakeStore(devProfile())
+	st2.data.Settings = d.Settings
+	tt2, dialed2, reply2 := setupWith(t, st2)
+	defer tt2.Close()
+	r2, _ := connectCard(t, tt2, dialed2, reply2, "mac.local")
+	withFrame(t, tt2, r2, 200, 100)
+	if !tt2.HasExactText("Ctrl→⌘") {
+		t.Fatalf("应显示 Ctrl→⌘：%q", tt2.Texts())
+	}
+	if keysChecked(t, tt2) {
+		t.Fatal("Ctrl→⌘ 下系统键应按保存的开关（关）")
+	}
+	if err := tt2.Focus("远程画面"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.CodeDown(ui.Ctrl, ui.CodeControlLeft)
+	tt2.CodeDown(ui.Ctrl, ui.CodeKeyC)
+	tt2.CodeUp(ui.Ctrl, ui.CodeKeyC)
+	tt2.CodeUp(0, ui.CodeControlLeft)
+	checkKeys(t, waitKeys(t, tt2, r2, 4), []keyCall{{0xffeb, true}, {0x63, true}, {0x63, false}, {0xffeb, false}})
+}
+
+func TestPresetCtrlRestoresUserSystemKeysOn(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	st := newFakeStore(devProfile())
+	st.data.Settings.CtrlAsCommand = true
+	st.data.Settings.SystemKeys = true
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	withFrame(t, tt, r, 200, 100)
+	if !tt.HasExactText("Ctrl→⌘") || !keysChecked(t, tt) || h.installs != 1 {
+		t.Fatalf("应按保存的开关开启系统键，安装 %d 次，文字 %q", h.installs, tt.Texts())
+	}
+}
+
+func TestPresetKeptAcrossReconnect(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	defer tt.Close()
+	connect := func() {
+		r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+		withFrame(t, tt, r, 200, 100)
+	}
+	connect()
+	clickPreset(t, tt, "Mac 键位")
+	if err := tt.Click("断开"); err != nil {
+		t.Fatal(err)
+	}
+	connect()
+	if !tt.HasExactText("Ctrl→⌘") {
+		t.Fatalf("重连后应保持 Ctrl→⌘：%q", tt.Texts())
+	}
+}
+
+// 先改剪贴板开关和预设，再切统计项，保存的配置里这些字段不能被冲掉。
+func TestStatToggleKeepsOtherSettings(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	withFrame(t, tt, r, 200, 100)
+	clickClip(t, tt, "本机 → Mac")
+	clickClip(t, tt, "Mac → 本机")
+	clickPreset(t, tt, "Mac 键位")
+	untilSaved(t, tt, st, "保存新字段", func(d profiles.Data) bool {
+		return !d.Settings.ClipboardToMac && !d.Settings.ClipboardFromMac && d.Settings.CtrlAsCommand
+	})
+	if err := tt.Click("状态"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("内存"); err != nil {
+		t.Fatal(err)
+	}
+	d := untilSaved(t, tt, st, "保存内存", func(d profiles.Data) bool { return !d.Settings.ShowMemory })
+	if d.Settings.ClipboardToMac || d.Settings.ClipboardFromMac || !d.Settings.CtrlAsCommand {
+		t.Fatalf("切统计项冲掉了其他设置：%+v", d.Settings)
+	}
 }

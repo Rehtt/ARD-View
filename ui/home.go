@@ -347,8 +347,11 @@ type activeSession struct {
 	img     ui.Element         // 画面元素，切换预设后把焦点还给它
 	boxSize ui.Reader[ui.Size] // 画面元素的 DIP 尺寸
 
-	lastClip clipKey                                  // 上次同步的剪贴板内容，只在主线程读写
-	clip     *latestSender[session.PasteboardContent] // 剪贴板发送 goroutine 的待发槽
+	lastClip clipKey // 上次同步的剪贴板内容，只在主线程读写
+	// clipToMac / clipFromMac 是剪贴板两个方向的开关，属于 App；读 goroutine 也会读，所以用 atomic。
+	clipToMac   *atomic.Bool
+	clipFromMac *atomic.Bool
+	clip        *latestSender[session.PasteboardContent] // 剪贴板发送 goroutine 的待发槽
 
 	scaler    *latestSender[float64] // 缩放请求发送 goroutine 的待发槽
 	scaleSel  ui.Reader[int]         // 缩放选择，属于 App
@@ -469,7 +472,7 @@ func localPNG(c *ui.Context) []byte {
 
 // pushLocal 读本地剪贴板的文本和图片，与上次同步的内容不同就交给发送 goroutine。
 func (a *activeSession) pushLocal(c *ui.Context) {
-	if a.closed {
+	if a.closed || !a.clipToMac.Load() {
 		return
 	}
 	content := session.PasteboardContent{Text: c.Clipboard().Text(), PNG: localPNG(c)}
@@ -485,7 +488,7 @@ func (a *activeSession) pushLocal(c *ui.Context) {
 // pullRemote 把 Mac 发来的文本和图片写入本地剪贴板，与上次同步的内容相同或都为空则跳过。
 // 只有文本时用 SetText；有图片时文本和 PNG 一起写入。
 func (a *activeSession) pullRemote(c *ui.Context, text string, png []byte) {
-	if a.closed || (text == "" && len(png) == 0) {
+	if a.closed || !a.clipFromMac.Load() || (text == "" && len(png) == 0) {
 		return
 	}
 	k := newClipKey(text, png)
@@ -714,16 +717,32 @@ func (a *activeSession) statsMenuButton(show showStats) {
 }
 
 // inputMenuButton 是顶栏的输入设置菜单。
-func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys func(bool), reverseScroll *bool, persist func()) {
+func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys func(bool), settings *profiles.Settings, persist func()) {
 	ui.MenuButton("输入", func(m *ui.Menu) {
 		m.Item("转发 Win、Alt+Tab 等").Checked(systemKeys.Peek()).OnClick(func() {
 			setKeys(!systemKeys.Peek())
 			a.img.Focus()
 		})
-		m.Item("滚轮反向").Checked(*reverseScroll).OnClick(func() {
-			*reverseScroll = !*reverseScroll
+		m.Item("滚轮反向").Checked(settings.ReverseScroll).OnClick(func() {
+			settings.ReverseScroll = !settings.ReverseScroll
 			persist()
 			a.img.Focus()
+		})
+		m.Submenu("剪贴板", func(m *ui.Menu) {
+			m.Item("本机 → Mac").Checked(a.clipToMac.Load()).OnClick(func() {
+				on := !a.clipToMac.Load()
+				a.clipToMac.Store(on)
+				settings.ClipboardToMac = on
+				persist()
+				a.img.Focus()
+			})
+			m.Item("Mac → 本机").Checked(a.clipFromMac.Load()).OnClick(func() {
+				on := !a.clipFromMac.Load()
+				a.clipFromMac.Store(on)
+				settings.ClipboardFromMac = on
+				persist()
+				a.img.Focus()
+			})
 		})
 	})
 }
@@ -979,6 +998,9 @@ func App(dial Dialer, store Store) func() {
 		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
 		hpResSel := ui.NewSignal(0) // 高性能分辨率选择（hpResChoices 下标），连接时取自设备
 		systemKeys := ui.NewSignal(false)
+		clipToMac, clipFromMac := &atomic.Bool{}, &atomic.Bool{}
+		clipToMac.Store(settings.ClipboardToMac)
+		clipFromMac.Store(settings.ClipboardFromMac)
 		var filter winhook.Filter
 		var uninstallHook func()
 
@@ -1048,15 +1070,15 @@ func App(dial Dialer, store Store) func() {
 		// 统计项显示开关变化时保存（首次运行是初始值，不保存）。
 		firstShow := true
 		ui.Effect(func() {
-			st := profiles.Settings{ShowFPS: show.fps.Get(), ShowLatency: show.latency.Get(), ShowSpeed: show.speed.Get(),
-				ShowDuration: show.duration.Get(), ShowMemory: show.memory.Get(), ShowDebug: show.debug.Get()}
+			fps, latency, speed := show.fps.Get(), show.latency.Get(), show.speed.Get()
+			duration, memory, debug := show.duration.Get(), show.memory.Get(), show.debug.Get()
 			if firstShow {
 				firstShow = false
 				return
 			}
-			st.SystemKeys = settings.SystemKeys
-			st.ReverseScroll = settings.ReverseScroll
-			settings = st
+			// 只改统计项字段，其余偏好原样保留。
+			settings.ShowFPS, settings.ShowLatency, settings.ShowSpeed = fps, latency, speed
+			settings.ShowDuration, settings.ShowMemory, settings.ShowDebug = duration, memory, debug
 			persist()
 		})
 
@@ -1150,6 +1172,10 @@ func App(dial Dialer, store Store) func() {
 				dec = nil
 			}
 			hp := isHP && dec != nil
+			startPreset := input.PresetPC
+			if settings.CtrlAsCommand {
+				startPreset = input.PresetMac
+			}
 			a := &activeSession{
 				remote:      r,
 				hp:          hp,
@@ -1168,7 +1194,9 @@ func App(dial Dialer, store Store) func() {
 				hpResSel:    hpResSel,
 				effScale:    1,
 				lastReq:     1,
-				preset:      ui.NewSignal(input.PresetPC),
+				preset:      ui.NewSignal(startPreset),
+				clipToMac:   clipToMac,
+				clipFromMac: clipFromMac,
 				keys:        map[uint16]uint32{},
 				fbSize:      ui.NewSignal(image.Point{}),
 				cursorCache: make(map[uint32]*cursorShape),
@@ -1186,7 +1214,13 @@ func App(dial Dialer, store Store) func() {
 					}
 				},
 			}
-			presetKeys(true)
+			if startPreset == input.PresetPC {
+				presetKeys(true)
+			} else {
+				// Ctrl→⌘ 下系统键就是用户自己的选择，不自动开启。
+				autoKeys = nil
+				applyKeys(settings.SystemKeys)
+			}
 			go func() {
 				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
 				if err := a.queue.Run(); err != nil {
@@ -1278,7 +1312,7 @@ func App(dial Dialer, store Store) func() {
 						})
 						return
 					}
-					if slices.Contains(u.MiscStatus, 2) {
+					if slices.Contains(u.MiscStatus, 2) && clipFromMac.Load() {
 						// Mac 剪贴板变化，请求内容；Mac 不接受时出错，忽略。
 						_ = r.FetchPasteboard()
 					}
@@ -1480,8 +1514,12 @@ func App(dial Dialer, store Store) func() {
 							a.scaleMenuButton(scaleSel)
 						}
 						a.statsMenuButton(show)
-						a.inputMenuButton(systemKeys, userSetKeys, &settings.ReverseScroll, persist)
-						a.presetButton(presetKeys)
+						a.inputMenuButton(systemKeys, userSetKeys, &settings, persist)
+						a.presetButton(func(toPC bool) {
+							settings.CtrlAsCommand = !toPC
+							presetKeys(toPC)
+							persist()
+						})
 					}
 					ui.Button("断开").OnClick(disconnect)
 				})
