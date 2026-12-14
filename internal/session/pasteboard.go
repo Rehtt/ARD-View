@@ -107,6 +107,7 @@ func (s *Session) readPasteboard(u *Update) error {
 	if _, err := io.ReadFull(zr, archive); err != nil {
 		return fmt.Errorf("解压剪贴板：%w", noEOF(err))
 	}
+	u.PasteboardArchive = archive
 	text, tooLarge, err := parseArchiveText(archive)
 	if err != nil {
 		return err
@@ -135,7 +136,7 @@ func (r *archiveReader) bytes(n uint32) ([]byte, error) {
 	if uint64(n) > uint64(len(r.b)) {
 		return nil, fmt.Errorf("剪贴板归档长度 %d 超出剩余 %d 字节", n, len(r.b))
 	}
-	v := r.b[:n]
+	v := r.b[:n:n]
 	r.b = r.b[n:]
 	return v, nil
 }
@@ -152,7 +153,84 @@ func (r *archiveReader) count(minSize int) (uint32, error) {
 	return n, nil
 }
 
-// parseArchiveText 按 889 的写法解析：循环读 item（flavor 数 + flavor），直到字节用完。
+// PasteboardTag 是剪贴板 flavor 的一组原始键值。
+type PasteboardTag struct{ Key, Value []byte }
+
+// PasteboardFlavor 是一个剪贴板 item 中的数据表示。
+type PasteboardFlavor struct {
+	Name     string
+	Reserved uint32
+	Tags     []PasteboardTag
+	Data     []byte
+}
+
+// PasteboardItem 包含一个剪贴板条目的所有 flavor。
+type PasteboardItem struct{ Flavors []PasteboardFlavor }
+
+// ParsePasteboardArchive 按 889 格式逐个读取 item，直到归档字节用完。
+// 返回的 tag 键值和 flavor 数据引用原始归档。
+func ParsePasteboardArchive(archive []byte) ([]PasteboardItem, error) {
+	r := archiveReader{b: archive}
+	var items []PasteboardItem
+	for len(r.b) > 0 {
+		count, err := r.count(minFlavorSize)
+		if err != nil {
+			return nil, err
+		}
+		var item PasteboardItem
+		for range count {
+			flavor, err := r.flavor(true)
+			if err != nil {
+				return nil, err
+			}
+			item.Flavors = append(item.Flavors, flavor)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func (r *archiveReader) sizedBytes() ([]byte, error) {
+	n, err := r.u32()
+	if err != nil {
+		return nil, err
+	}
+	return r.bytes(n)
+}
+
+func (r *archiveReader) flavor(keepTags bool) (PasteboardFlavor, error) {
+	var flavor PasteboardFlavor
+	name, err := r.sizedBytes()
+	if err != nil {
+		return flavor, err
+	}
+	flavor.Name = string(name)
+	flavor.Reserved, err = r.u32()
+	if err != nil {
+		return flavor, err
+	}
+	count, err := r.count(minTagSize)
+	if err != nil {
+		return flavor, err
+	}
+	for range count {
+		key, err := r.sizedBytes()
+		if err != nil {
+			return flavor, err
+		}
+		value, err := r.sizedBytes()
+		if err != nil {
+			return flavor, err
+		}
+		if keepTags {
+			flavor.Tags = append(flavor.Tags, PasteboardTag{Key: key, Value: value})
+		}
+	}
+	flavor.Data, err = r.sizedBytes()
+	return flavor, err
+}
+
+// parseArchiveText 按 889 格式读取 item；找到文本后不再解析剩余部分。
 // 返回第一个非空 public.utf8-plain-text 的数据；没有则返回空串。
 func parseArchiveText(archive []byte) (text string, tooLarge bool, err error) {
 	r := &archiveReader{b: archive}
@@ -162,45 +240,15 @@ func parseArchiveText(archive []byte) (text string, tooLarge bool, err error) {
 			return "", false, err
 		}
 		for range flavors {
-			nameLen, err := r.u32()
+			flavor, err := r.flavor(false)
 			if err != nil {
 				return "", false, err
 			}
-			name, err := r.bytes(nameLen)
-			if err != nil {
-				return "", false, err
-			}
-			if _, err := r.u32(); err != nil { // 保留
-				return "", false, err
-			}
-			tags, err := r.count(minTagSize)
-			if err != nil {
-				return "", false, err
-			}
-			for range tags {
-				for range 2 { // 键、值
-					n, err := r.u32()
-					if err != nil {
-						return "", false, err
-					}
-					if _, err := r.bytes(n); err != nil {
-						return "", false, err
-					}
-				}
-			}
-			dataLen, err := r.u32()
-			if err != nil {
-				return "", false, err
-			}
-			data, err := r.bytes(dataLen)
-			if err != nil {
-				return "", false, err
-			}
-			if string(name) == pasteboardTextFlavor && len(data) > 0 {
-				if len(data) > maxPasteboardText {
+			if flavor.Name == pasteboardTextFlavor && len(flavor.Data) > 0 {
+				if len(flavor.Data) > maxPasteboardText {
 					return "", true, nil
 				}
-				return string(data), false, nil
+				return string(flavor.Data), false, nil
 			}
 		}
 	}

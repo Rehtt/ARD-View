@@ -120,6 +120,9 @@ type Update struct {
 	// 内容里没有文本时指向空串；超过上限时为 nil，同时 PasteboardTooLarge 为真。
 	Pasteboard         *string
 	PasteboardTooLarge bool
+	// PasteboardArchive 是 0x1f 解压后的原始归档。没有归档、rawSize 为 0 或归档超限丢弃时为 nil。
+	// 仅文本超过 1 MB 时，仍保留未超过压缩及解压大小限制的归档。
+	PasteboardArchive []byte
 	// Media 是本条消息里的 1010 矩形回复（仅高性能会话），按到达顺序。
 	Media []hpmedia.Reply
 }

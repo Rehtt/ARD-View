@@ -3,7 +3,9 @@ package session
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/binary"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -66,6 +68,66 @@ func wantText(t *testing.T, u Update, want string) {
 	t.Helper()
 	if u.Pasteboard == nil || *u.Pasteboard != want || u.PasteboardTooLarge {
 		t.Fatalf("Pasteboard = %v（过大 %v），期望 %q", u.Pasteboard, u.PasteboardTooLarge, want)
+	}
+}
+
+func TestParsePasteboardArchive(t *testing.T) {
+	png := pbFlavor("public.png", [][2]string{{"名字", "图像"}, {"\x00k", "\xff"}}, "\x89PNG")
+	binary.BigEndian.PutUint32(png[4+len("public.png"):], 0x12345678)
+	archive := cat(pbItem(png, pbFlavor("public.tiff", nil, "II")), pbItem(pbFlavor(pasteboardTextFlavor, nil, "你好")))
+	want := []PasteboardItem{
+		{Flavors: []PasteboardFlavor{
+			{Name: "public.png", Reserved: 0x12345678, Tags: []PasteboardTag{
+				{Key: []byte("名字"), Value: []byte("图像")}, {Key: []byte("\x00k"), Value: []byte("\xff")},
+			}, Data: []byte("\x89PNG")},
+			{Name: "public.tiff", Data: []byte("II")},
+		}},
+		{Flavors: []PasteboardFlavor{{Name: pasteboardTextFlavor, Data: []byte("你好")}}},
+	}
+	if got, err := ParsePasteboardArchive(archive); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("归档解析结果：%+v，错误：%v", got, err)
+	}
+	if got, err := ParsePasteboardArchive(nil); err != nil || len(got) != 0 {
+		t.Fatalf("空归档解析结果：%+v，错误：%v", got, err)
+	}
+	if got, err := ParsePasteboardArchive(pbItem()); err != nil || len(got) != 1 || len(got[0].Flavors) != 0 {
+		t.Fatalf("空 item 解析结果：%+v，错误：%v", got, err)
+	}
+	badTag := pbFlavor("public.png", [][2]string{{"k", "v"}}, "data")
+	binary.BigEndian.PutUint32(badTag[4+len("public.png")+8+4+len("k"):], 0xffffffff)
+	for name, input := range map[string][]byte{
+		"截断":         archive[:len(archive)-1],
+		"flavor 数越界": u32(0xffffffff),
+		"tag 长度越界":   pbItem(badTag),
+		"尾部损坏":       cat(archive, []byte{0}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParsePasteboardArchive(input); err == nil {
+				t.Fatal("期望返回错误")
+			}
+		})
+	}
+	text, tooLarge, err := parseArchiveText(cat(archive, []byte{0}))
+	if text != "你好" || tooLarge || err != nil {
+		t.Fatalf("首个文本后的损坏不应影响文本读取：%q，过大 %v，错误 %v", text, tooLarge, err)
+	}
+}
+
+func TestReadPasteboardArchive(t *testing.T) {
+	archive := pbItem(pbFlavor("public.png", nil, "\x89PNG"))
+	large := pbItem(pbFlavor(pasteboardTextFlavor, nil, strings.Repeat("a", (1<<20)+1)))
+	updates, err := pbRead(t, pbOK(archive), pbMessage(nil, 0), pbOK(large))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(updates[0].PasteboardArchive, archive) {
+		t.Fatal("未保留图片归档")
+	}
+	if updates[1].PasteboardArchive != nil {
+		t.Fatal("rawSize 为 0 时归档应为 nil")
+	}
+	if update := updates[2]; !update.PasteboardTooLarge || update.Pasteboard != nil || !bytes.Equal(update.PasteboardArchive, large) {
+		t.Fatalf("文本超限时应保留完整归档：过大 %v，归档长度 %d", update.PasteboardTooLarge, len(update.PasteboardArchive))
 	}
 }
 
@@ -190,7 +252,7 @@ func TestPasteboardTooLarge(t *testing.T) {
 	}
 	// 压缩后过大
 	ups, err := pbRead(t, big, ok)
-	if err != nil || !ups[0].PasteboardTooLarge || ups[0].Pasteboard != nil {
+	if err != nil || !ups[0].PasteboardTooLarge || ups[0].Pasteboard != nil || ups[0].PasteboardArchive != nil {
 		t.Fatalf("压缩后过大：%+v %v", ups, err)
 	}
 	wantText(t, ups[1], "ok")
@@ -198,7 +260,7 @@ func TestPasteboardTooLarge(t *testing.T) {
 	maxPasteboardCompressed = 1 << 20
 	maxPasteboardArchive = 10
 	ups, err = pbRead(t, big, ok)
-	if err != nil || !ups[0].PasteboardTooLarge || ups[0].Pasteboard != nil {
+	if err != nil || !ups[0].PasteboardTooLarge || ups[0].Pasteboard != nil || ups[0].PasteboardArchive != nil {
 		t.Fatalf("解压后过大：%+v %v", ups, err)
 	}
 	// 文本过长
