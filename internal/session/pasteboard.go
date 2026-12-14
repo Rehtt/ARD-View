@@ -6,7 +6,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
+
+	"golang.org/x/image/tiff"
 )
 
 // 剪贴板的长度上限。做成变量只是为了让测试能调小，运行时不会修改。
@@ -14,10 +17,14 @@ var (
 	maxPasteboardCompressed int64 = 16 << 20 // 压缩后大小
 	maxPasteboardArchive    int64 = 16 << 20 // 解压后大小
 	maxPasteboardText             = 1 << 20  // 文本（UTF-8 字节）
+	maxPasteboardPixels     int64 = 64 << 20 // TIFF 转 PNG 的像素上限
 )
 
 const (
 	pasteboardTextFlavor = "public.utf8-plain-text"
+	pasteboardPNGFlavor  = "public.png"
+	pasteboardTIFFFlavor = "public.tiff"
+	pngSignature         = "\x89PNG\r\n\x1a\n"
 	// 归档里一个 flavor 至少占 16 字节（名字长度、保留、tag 数、数据长度），一个 tag 至少占 8 字节。
 	minFlavorSize = 16
 	minTagSize    = 8
@@ -33,22 +40,23 @@ func (s *Session) FetchPasteboard() error {
 
 // SendPasteboardText 把 text 放到 Mac 的剪贴板上；空串清空它。可从其他 goroutine 调用。
 func (s *Session) SendPasteboardText(text string) error {
+	return s.SendPasteboard(PasteboardContent{Text: text})
+}
+
+// PasteboardContent 是要放到 Mac 剪贴板上的内容，放在同一个 item 里。
+type PasteboardContent struct {
+	Text string // 空表示没有文本
+	PNG  []byte // 空表示没有图片
+}
+
+// SendPasteboard 把内容放到 Mac 的剪贴板上；空内容清空它。可从其他 goroutine 调用。
+func (s *Session) SendPasteboard(content PasteboardContent) error {
 	if err := s.checkPasteboardAccepted(); err != nil {
 		return err
 	}
-	if len(text) > maxPasteboardText {
-		return fmt.Errorf("剪贴板文本长度 %d 超过上限 %d", len(text), maxPasteboardText)
-	}
-	// 空文本是一个没有 flavor 的 item，Mac 据此清空剪贴板。
-	archive := binary.BigEndian.AppendUint32(nil, 0)
-	if text != "" {
-		archive = binary.BigEndian.AppendUint32(nil, 1)
-		archive = binary.BigEndian.AppendUint32(archive, uint32(len(pasteboardTextFlavor)))
-		archive = append(archive, pasteboardTextFlavor...)
-		archive = binary.BigEndian.AppendUint32(archive, 0) // 保留
-		archive = binary.BigEndian.AppendUint32(archive, 0) // tag 数
-		archive = binary.BigEndian.AppendUint32(archive, uint32(len(text)))
-		archive = append(archive, text...)
+	archive, err := buildPasteboardArchive(content)
+	if err != nil {
+		return err
 	}
 	// 每条剪贴板是独立的 zlib 流，只 sync flush，不结束。
 	var comp bytes.Buffer
@@ -64,6 +72,51 @@ func (s *Session) SendPasteboardText(text string) error {
 	binary.BigEndian.PutUint32(msg[8:], uint32(len(archive)))
 	binary.BigEndian.PutUint32(msg[12:], uint32(comp.Len()))
 	return s.send(append(msg, comp.Bytes()...))
+}
+
+func buildPasteboardArchive(content PasteboardContent) ([]byte, error) {
+	if len(content.Text) > maxPasteboardText {
+		return nil, fmt.Errorf("剪贴板文本长度 %d 超过上限 %d", len(content.Text), maxPasteboardText)
+	}
+	if len(content.PNG) > 0 && !bytes.HasPrefix(content.PNG, []byte(pngSignature)) {
+		return nil, errors.New("剪贴板图片不是 PNG")
+	}
+
+	var count uint32
+	archive := binary.BigEndian.AppendUint32(nil, 0)
+	if content.Text != "" {
+		count++
+		archive = appendPasteboardFlavorHeader(archive, pasteboardTextFlavor, nil, len(content.Text))
+		archive = append(archive, content.Text...)
+	}
+	if len(content.PNG) > 0 {
+		count++
+		archive = appendPasteboardFlavorHeader(archive, pasteboardPNGFlavor, [][2]string{
+			{"com.apple.ostype", "PNGf"},
+			{"public.mime-type", "image/png"},
+			{"com.apple.nspboard-type", "Apple PNG pasteboard type"},
+			{"public.filename-extension", "png"},
+		}, len(content.PNG))
+	}
+	if size := int64(len(archive)) + int64(len(content.PNG)); size > maxPasteboardArchive {
+		return nil, fmt.Errorf("剪贴板归档长度 %d 超过上限 %d", size, maxPasteboardArchive)
+	}
+	binary.BigEndian.PutUint32(archive, count)
+	return append(archive, content.PNG...), nil
+}
+
+func appendPasteboardFlavorHeader(archive []byte, name string, tags [][2]string, dataSize int) []byte {
+	archive = binary.BigEndian.AppendUint32(archive, uint32(len(name)))
+	archive = append(archive, name...)
+	archive = binary.BigEndian.AppendUint32(archive, 0) // 保留
+	archive = binary.BigEndian.AppendUint32(archive, uint32(len(tags)))
+	for _, tag := range tags {
+		for _, field := range tag {
+			archive = binary.BigEndian.AppendUint32(archive, uint32(len(field)))
+			archive = append(archive, field...)
+		}
+	}
+	return binary.BigEndian.AppendUint32(archive, uint32(dataSize))
 }
 
 func (s *Session) checkPasteboardAccepted() error {
@@ -108,10 +161,11 @@ func (s *Session) readPasteboard(u *Update) error {
 		return fmt.Errorf("解压剪贴板：%w", noEOF(err))
 	}
 	u.PasteboardArchive = archive
-	text, tooLarge, err := parseArchiveText(archive)
+	text, tooLarge, imageData, err := parseArchiveContent(archive, true)
 	if err != nil {
 		return err
 	}
+	u.PasteboardPNG = imageData
 	if tooLarge {
 		u.PasteboardTooLarge = true
 		return nil
@@ -233,24 +287,80 @@ func (r *archiveReader) flavor(keepTags bool) (PasteboardFlavor, error) {
 // parseArchiveText 按 889 格式读取 item；找到文本后不再解析剩余部分。
 // 返回第一个非空 public.utf8-plain-text 的数据；没有则返回空串。
 func parseArchiveText(archive []byte) (text string, tooLarge bool, err error) {
+	text, tooLarge, _, err = parseArchiveContent(archive, false)
+	return text, tooLarge, err
+}
+
+func parseArchiveContent(archive []byte, extractImage bool) (string, bool, []byte, error) {
+	var text, pngData, tiffData []byte
+	err := scanArchiveFlavors(archive, func(flavor PasteboardFlavor) bool {
+		if len(flavor.Data) == 0 {
+			return true
+		}
+		switch flavor.Name {
+		case pasteboardTextFlavor:
+			if text == nil {
+				text = flavor.Data
+			}
+		case pasteboardPNGFlavor:
+			if extractImage && pngData == nil && bytes.HasPrefix(flavor.Data, []byte(pngSignature)) {
+				pngData = flavor.Data
+			}
+		case pasteboardTIFFFlavor:
+			if extractImage && tiffData == nil {
+				tiffData = flavor.Data
+			}
+		}
+		return text == nil || (extractImage && pngData == nil)
+	})
+	// 找到文本后，继续寻找图片，但仍容忍归档剩余部分损坏。
+	if err != nil && text == nil {
+		return "", false, nil, err
+	}
+	imageData := pasteboardImage(pngData, tiffData)
+	if len(text) > maxPasteboardText {
+		return "", true, imageData, nil
+	}
+	return string(text), false, imageData, nil
+}
+
+func pasteboardImage(pngData, tiffData []byte) []byte {
+	if pngData != nil || tiffData == nil {
+		return pngData
+	}
+	reader := bytes.NewReader(tiffData)
+	config, err := tiff.DecodeConfig(reader)
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width) > maxPasteboardPixels/int64(config.Height) {
+		return nil
+	}
+	reader.Reset(tiffData)
+	img, err := tiff.Decode(reader)
+	if err != nil {
+		return nil
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return nil
+	}
+	return out.Bytes()
+}
+
+func scanArchiveFlavors(archive []byte, visit func(PasteboardFlavor) bool) error {
 	r := &archiveReader{b: archive}
 	for len(r.b) > 0 {
 		flavors, err := r.count(minFlavorSize)
 		if err != nil {
-			return "", false, err
+			return err
 		}
 		for range flavors {
 			flavor, err := r.flavor(false)
 			if err != nil {
-				return "", false, err
+				return err
 			}
-			if flavor.Name == pasteboardTextFlavor && len(flavor.Data) > 0 {
-				if len(flavor.Data) > maxPasteboardText {
-					return "", true, nil
-				}
-				return string(flavor.Data), false, nil
+			if !visit(flavor) {
+				return nil
 			}
 		}
 	}
-	return "", false, nil
+	return nil
 }

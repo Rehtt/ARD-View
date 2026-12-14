@@ -123,6 +123,8 @@ type Update struct {
 	// PasteboardArchive 是 0x1f 解压后的原始归档。没有归档、rawSize 为 0 或归档超限丢弃时为 nil。
 	// 仅文本超过 1 MB 时，仍保留未超过压缩及解压大小限制的归档。
 	PasteboardArchive []byte
+	// PasteboardPNG 是本条剪贴板消息中的 PNG 图片；没有可用图片时为 nil。
+	PasteboardPNG []byte
 	// Media 是本条消息里的 1010 矩形回复（仅高性能会话），按到达顺序。
 	Media []hpmedia.Reply
 }

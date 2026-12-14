@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/tiff"
 )
 
 // 0x0b 在位图第 1 字节的 0x10 位，0x1f 在第 3 字节的 0x01 位。
@@ -193,6 +198,138 @@ func TestSendPasteboardTextWire(t *testing.T) {
 
 func u32v(b []byte) uint32 {
 	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+}
+
+func TestSendPasteboardWire(t *testing.T) {
+	const pngData = "\x89PNG\r\n\x1a\n图片"
+	imageFlavor := pbFlavor("public.png", [][2]string{
+		{"com.apple.ostype", "PNGf"},
+		{"public.mime-type", "image/png"},
+		{"com.apple.nspboard-type", "Apple PNG pasteboard type"},
+		{"public.filename-extension", "png"},
+	}, pngData)
+	for _, tc := range []struct {
+		name    string
+		content PasteboardContent
+		archive []byte
+	}{
+		{"只有 PNG", PasteboardContent{PNG: []byte(pngData)}, pbItem(imageFlavor)},
+		{"文本和 PNG", PasteboardContent{Text: "你好", PNG: []byte(pngData)}, pbItem(pbFlavor("public.utf8-plain-text", nil, "你好"), imageFlavor)},
+		{"清空", PasteboardContent{}, pbItem()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, err := startPairCommands(t, 10, 10, 0, pasteboardCommands(), nil, func(m *fakeMac) {
+				m.readN(m.rd, 20+4+44)
+				m.expect(m.rd, "发送剪贴板", pbOK(tc.archive))
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sess.SendPasteboard(tc.content); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSendPasteboardRejectsInvalidImage(t *testing.T) {
+	sess, err := startPairCommands(t, 10, 10, 0, pasteboardCommands(), nil, func(m *fakeMac) {
+		m.readN(m.rd, 20+4+44)
+		m.expect(m.rd, "下一条消息", []byte{0x04, 1, 0, 0, 0, 0, 0, 0x41})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SendPasteboard(PasteboardContent{PNG: []byte("不是 PNG")}); err == nil || !strings.Contains(err.Error(), "不是 PNG") {
+		t.Fatalf("非 PNG 错误 = %v", err)
+	}
+	content := PasteboardContent{Text: "你好", PNG: []byte("\x89PNG\r\n\x1a\n")}
+	archive, err := buildPasteboardArchive(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLimit := maxPasteboardArchive
+	t.Cleanup(func() { maxPasteboardArchive = oldLimit })
+	maxPasteboardArchive = int64(len(archive) - 1)
+	if err := sess.SendPasteboard(content); err == nil || !strings.Contains(err.Error(), "归档长度") {
+		t.Fatalf("归档超限错误 = %v", err)
+	}
+	if err := sess.SendKey(0x41, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadPasteboardImage(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	pixel := color.NRGBA{R: 200, G: 75, B: 10, A: 255}
+	img.SetNRGBA(1, 1, pixel)
+	var pngData, tiffData bytes.Buffer
+	if err := png.Encode(&pngData, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := tiff.Encode(&tiffData, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	pngFlavor := pbFlavor("public.png", nil, pngData.String())
+	tiffFlavor := pbFlavor("public.tiff", nil, tiffData.String())
+	textFlavor := pbFlavor("public.utf8-plain-text", nil, "你好")
+	largeText := pbFlavor("public.utf8-plain-text", nil, strings.Repeat("x", (1<<20)+1))
+	for _, tc := range []struct {
+		name         string
+		archive      []byte
+		text         string
+		textTooLarge bool
+		keepsPNG     bool
+		convertsTIFF bool
+		pixelLimit   int64
+	}{
+		{name: "只有 PNG", archive: pbItem(pbFlavor("public.png", nil, ""), pngFlavor), keepsPNG: true},
+		{name: "只有 TIFF", archive: pbItem(tiffFlavor), convertsTIFF: true},
+		{name: "跨 item 优先 PNG", archive: cat(pbItem(tiffFlavor), pbItem(pngFlavor)), keepsPNG: true, pixelLimit: 1},
+		{name: "损坏的 TIFF 保留文本", archive: pbItem(pbFlavor("public.tiff", nil, "损坏"), textFlavor), text: "你好"},
+		{name: "像素超限", archive: pbItem(tiffFlavor), pixelLimit: 5},
+		{name: "文本和 PNG", archive: pbItem(textFlavor, pngFlavor), text: "你好", keepsPNG: true},
+		{name: "文本后的归档损坏", archive: cat(pbItem(textFlavor, tiffFlavor), []byte{0}), text: "你好", convertsTIFF: true},
+		{name: "文本超限保留图片", archive: pbItem(largeText, pngFlavor), textTooLarge: true, keepsPNG: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pixelLimit != 0 {
+				oldLimit := maxPasteboardPixels
+				t.Cleanup(func() { maxPasteboardPixels = oldLimit })
+				maxPasteboardPixels = tc.pixelLimit
+			}
+			updates, err := pbRead(t, pbOK(tc.archive))
+			if err != nil {
+				t.Fatal(err)
+			}
+			update := updates[0]
+			if tc.textTooLarge {
+				if update.Pasteboard != nil || !update.PasteboardTooLarge {
+					t.Fatal("期望文本超限且没有文本")
+				}
+			} else {
+				wantText(t, update, tc.text)
+			}
+			switch {
+			case tc.keepsPNG:
+				if !bytes.Equal(update.PasteboardPNG, pngData.Bytes()) {
+					t.Fatal("PNG 未原样返回")
+				}
+			case tc.convertsTIFF:
+				decoded, err := png.Decode(bytes.NewReader(update.PasteboardPNG))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if decoded.Bounds() != img.Bounds() || color.NRGBAModel.Convert(decoded.At(1, 1)) != pixel {
+					t.Fatal("TIFF 转 PNG 后尺寸或像素有误")
+				}
+			default:
+				if update.PasteboardPNG != nil {
+					t.Fatal("不应提取图片")
+				}
+			}
+		})
+	}
 }
 
 func TestReadPasteboard(t *testing.T) {

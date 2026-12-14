@@ -36,6 +36,7 @@ func run() (err error) {
 	snapshot := flag.String("snapshot", "", "登录后把第一帧画面保存为该 PNG 文件（需要 -user）")
 	pasteboard := flag.Duration("pasteboard", 0, "登录后监听 Mac 剪贴板的时长（需要 -user，与 -snapshot、-hp、-adaptive、-click 互斥）")
 	pasteboardDump := flag.String("pasteboard-dump", "", "把剪贴板 flavor 数据写入指定目录（需要 -pasteboard）。内容可能含隐私，建议放在 build/ 下，不要提交")
+	pasteboardSend := flag.String("pasteboard-send", "", "连接后把指定 PNG 文件发送到 Mac 剪贴板（需要 -pasteboard）")
 	var click *image.Point
 	flag.Func("click", "在帧缓冲像素坐标 x,y 单击左键，再保存第二帧（需要 -snapshot）", func(value string) error {
 		x, y, ok := strings.Cut(value, ",")
@@ -57,7 +58,7 @@ func run() (err error) {
 	hpAudioUnits := flag.Int("hp-audio-units", 500, "-hp-audio-dump 收满多少个单元就结束（约 100 个/秒）")
 	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
-	if err := checkPasteboardFlags(*pasteboard, *pasteboardDump, *user, *snapshot, *hp, *adaptive, click != nil); err != nil {
+	if err := checkPasteboardFlags(*pasteboard, *pasteboardDump, *pasteboardSend, *user, *snapshot, *hp, *adaptive, click != nil); err != nil {
 		return err
 	}
 	if *adaptive && *snapshot == "" {
@@ -125,7 +126,7 @@ func run() (err error) {
 		return probeHP(conn, *user, *hpCodec, *hpWait, *hpDump, *hpFrames, *hpAudioDump, *hpAudioUnits)
 	}
 	if *pasteboard > 0 {
-		return probePasteboard(conn, *user, *pasteboard, *pasteboardDump, os.Stdout)
+		return probePasteboard(conn, *user, *pasteboard, *pasteboardDump, *pasteboardSend, os.Stdout)
 	}
 	if *snapshot != "" {
 		password, err := readPassword()

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,17 +85,19 @@ func TestPasteboardDumpFilename(t *testing.T) {
 
 func TestCheckPasteboardFlags(t *testing.T) {
 	for _, tc := range []struct {
-		name                 string
-		wait                 time.Duration
-		dump, user, snapshot string
-		hp, adaptive, click  bool
-		wantError            string
+		name                       string
+		wait                       time.Duration
+		dump, send, user, snapshot string
+		hp, adaptive, click        bool
+		wantError                  string
 	}{
 		{name: "未启用"},
 		{name: "只监听", wait: time.Second, user: "me"},
 		{name: "监听并导出", wait: time.Second, user: "me", dump: "build/pasteboard"},
+		{name: "监听并发送", wait: time.Second, user: "me", send: "image.png"},
 		{name: "负数", wait: -time.Second, wantError: "不能为负数"},
 		{name: "缺少监听时长", dump: "build/pasteboard", wantError: "-pasteboard-dump 必须同时指定"},
+		{name: "发送缺少监听时长", send: "image.png", wantError: "-pasteboard-send 必须同时指定"},
 		{name: "缺少用户名", wait: time.Second, wantError: "需要 -user"},
 		{name: "截图冲突", wait: time.Second, user: "me", snapshot: "out.png", wantError: "不能与"},
 		{name: "高性能冲突", wait: time.Second, user: "me", hp: true, wantError: "不能与"},
@@ -101,7 +105,7 @@ func TestCheckPasteboardFlags(t *testing.T) {
 		{name: "点击冲突", wait: time.Second, user: "me", click: true, wantError: "不能与"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkPasteboardFlags(tc.wait, tc.dump, tc.user, tc.snapshot, tc.hp, tc.adaptive, tc.click)
+			err := checkPasteboardFlags(tc.wait, tc.dump, tc.send, tc.user, tc.snapshot, tc.hp, tc.adaptive, tc.click)
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -110,5 +114,80 @@ func TestCheckPasteboardFlags(t *testing.T) {
 				t.Fatalf("错误 = %v，期望包含 %q", err, tc.wantError)
 			}
 		})
+	}
+}
+
+func smallPasteboardPNG(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+func TestSendPasteboardPNG(t *testing.T) {
+	pngData := smallPasteboardPNG(t)
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		wantError string
+	}{
+		{name: "PNG", data: pngData},
+		{name: "非 PNG", data: []byte("非 PNG"), wantError: "不是有效的 PNG"},
+		{name: "空文件", data: []byte{}, wantError: "不是有效的 PNG"},
+		{name: "文件不存在", wantError: "读取剪贴板图片"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "input.png")
+			if tc.data != nil {
+				if err := os.WriteFile(filename, tc.data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			sent := false
+			err := sendPasteboardPNG(filename, func(content session.PasteboardContent) error {
+				sent = true
+				if content.Text != "" || !bytes.Equal(content.PNG, tc.data) {
+					t.Fatal("文件内容未原样传给发送接口")
+				}
+				return nil
+			}, &out)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || sent || out.Len() != 0 {
+					t.Fatalf("错误 = %v，已发送 = %v，输出 = %q", err, sent, out.String())
+				}
+				return
+			}
+			want := fmt.Sprintf("已发送 PNG %d 字节到 Mac 剪贴板，请在 Mac 上粘贴验证\n", len(tc.data))
+			if err != nil || !sent || out.String() != want {
+				t.Fatalf("错误 = %v，已发送 = %v，输出 = %q", err, sent, out.String())
+			}
+		})
+	}
+}
+
+func TestPrintPasteboardExtractedPNG(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	archive := make([]byte, 4)
+	pngData := smallPasteboardPNG(t)
+	badPNG := []byte("\x89PNG\r\n\x1a\n")
+	for _, data := range [][]byte{pngData, badPNG} {
+		update := session.Update{PasteboardArchive: archive, PasteboardPNG: data}
+		if err := printPasteboardUpdate(&out, 3, update, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, line := range []string{fmt.Sprintf("提取图片：PNG %d 字节，3×2\n", len(pngData)), "提取图片：PNG 8 字节\n"} {
+		if !strings.Contains(out.String(), line) {
+			t.Fatalf("输出 %q 缺少 %q", out.String(), line)
+		}
+	}
+	for name, want := range map[string][]byte{"3-extracted.png": pngData, "3-extracted-2.png": badPNG} {
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s 内容错误：%v", name, err)
+		}
 	}
 }

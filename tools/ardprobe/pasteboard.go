@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net"
 	"os"
@@ -18,12 +20,15 @@ import (
 	"github.com/Rehtt/ard-view/internal/session"
 )
 
-func checkPasteboardFlags(wait time.Duration, dumpDir, user, snapshot string, hp, adaptive, click bool) error {
+func checkPasteboardFlags(wait time.Duration, dumpDir, sendPath, user, snapshot string, hp, adaptive, click bool) error {
 	if wait < 0 {
 		return errors.New("-pasteboard 不能为负数")
 	}
 	if wait == 0 && dumpDir != "" {
 		return errors.New("-pasteboard-dump 必须同时指定正时长的 -pasteboard")
+	}
+	if wait == 0 && sendPath != "" {
+		return errors.New("-pasteboard-send 必须同时指定正时长的 -pasteboard")
 	}
 	if wait > 0 && (user == "" || snapshot != "" || hp || adaptive || click) {
 		return errors.New("-pasteboard 需要 -user，且不能与 -snapshot、-hp、-adaptive、-click 同用")
@@ -31,7 +36,7 @@ func checkPasteboardFlags(wait time.Duration, dumpDir, user, snapshot string, hp
 	return nil
 }
 
-func probePasteboard(conn net.Conn, user string, wait time.Duration, dumpDir string, out io.Writer) error {
+func probePasteboard(conn net.Conn, user string, wait time.Duration, dumpDir, sendPath string, out io.Writer) error {
 	password, err := readPassword()
 	if err != nil {
 		return err
@@ -52,11 +57,31 @@ func probePasteboard(conn net.Conn, user string, wait time.Duration, dumpDir str
 			return fmt.Errorf("创建剪贴板导出目录：%w", err)
 		}
 	}
+	if sendPath != "" {
+		if err := sendPasteboardPNG(sendPath, sess.SendPasteboard, out); err != nil {
+			return err
+		}
+	}
 	count, err := listenPasteboard(sess, dumpDir, &diagnostics{out: out})
 	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(out, "共收到 %d 条剪贴板消息\n", count)
+	return err
+}
+
+func sendPasteboardPNG(path string, send func(session.PasteboardContent) error, out io.Writer) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取剪贴板图片：%w", err)
+	}
+	if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("文件 %q 不是有效的 PNG：%w", path, err)
+	}
+	if err := send(session.PasteboardContent{PNG: data}); err != nil {
+		return fmt.Errorf("发送剪贴板图片：%w", err)
+	}
+	_, err = fmt.Fprintf(out, "已发送 PNG %d 字节到 Mac 剪贴板，请在 Mac 上粘贴验证\n", len(data))
 	return err
 }
 
@@ -133,6 +158,23 @@ func printPasteboardUpdate(out io.Writer, sequence int, update session.Update, d
 			}
 		}
 	}
+	if update.PasteboardPNG != nil {
+		return printPasteboardImage(out, sequence, update.PasteboardPNG, dumpDir)
+	}
+	return nil
+}
+
+func printPasteboardImage(out io.Writer, sequence int, data []byte, dumpDir string) error {
+	line := fmt.Sprintf("提取图片：PNG %d 字节", len(data))
+	if config, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		line += fmt.Sprintf("，%d×%d", config.Width, config.Height)
+	}
+	if _, err := fmt.Fprintln(out, line); err != nil {
+		return err
+	}
+	if dumpDir != "" {
+		return dumpPasteboardFile(dumpDir, fmt.Sprintf("%d-extracted", sequence), ".png", data)
+	}
 	return nil
 }
 
@@ -162,18 +204,21 @@ func pasteboardDumpStem(sequence, item int, name string) string {
 }
 
 func dumpPasteboardFlavor(dir string, sequence, item int, flavor session.PasteboardFlavor) error {
-	stem := pasteboardDumpStem(sequence, item, flavor.Name)
-	filename := filepath.Join(dir, stem+".bin")
+	return dumpPasteboardFile(dir, pasteboardDumpStem(sequence, item, flavor.Name), ".bin", flavor.Data)
+}
+
+func dumpPasteboardFile(dir, stem, ext string, data []byte) error {
+	filename := filepath.Join(dir, stem+ext)
 	for suffix := 2; ; suffix++ {
 		file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if errors.Is(err, os.ErrExist) {
-			filename = filepath.Join(dir, fmt.Sprintf("%s-%d.bin", stem, suffix))
+			filename = filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, suffix, ext))
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("创建剪贴板导出文件：%w", err)
 		}
-		_, writeErr := file.Write(flavor.Data)
+		_, writeErr := file.Write(data)
 		if err := errors.Join(writeErr, file.Close()); err != nil {
 			return fmt.Errorf("写入剪贴板导出文件：%w", err)
 		}

@@ -8,6 +8,7 @@ require (
 	github.com/egoist/mygo v1.0.0-beta.10
 	github.com/pion/rtp v1.10.5
 	github.com/pion/srtp/v3 v3.1.3
+	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
@@ -25,7 +26,6 @@ require (
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/image v0.46.0 // indirect
 	golang.org/x/net v0.59.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )
