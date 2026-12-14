@@ -5,6 +5,7 @@ import (
 
 	"github.com/Rehtt/ard-view/internal/input"
 	"github.com/Rehtt/ard-view/internal/session"
+	"github.com/Rehtt/ard-view/ui/locales"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -83,7 +84,7 @@ func (a *activeSession) cursorOverlay() {
 		return s.CursorDefault
 	}))
 	ui.Show(visible, func() {
-		ui.Image(func() ui.ImageSource { return a.cursor.Get().bitmap }).Fit(ui.Contain).Label("远程光标").IgnoreInput(true).Style(
+		ui.Image(func() ui.ImageSource { return a.cursor.Get().bitmap }).Fit(ui.Contain).Label(locales.RemoteCursor).IgnoreInput(true).Style(
 			s.Position(s.Absolute),
 			s.Left(func() float32 { return geometry.Get().X }), s.Top(func() float32 { return geometry.Get().Y }),
 			s.Width(func() float32 { return geometry.Get().W }), s.Height(func() float32 { return geometry.Get().H }),

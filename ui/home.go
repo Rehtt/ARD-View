@@ -24,6 +24,7 @@ import (
 	"github.com/Rehtt/ard-view/internal/remote"
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/internal/winhook"
+	"github.com/Rehtt/ard-view/ui/locales"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -166,11 +167,11 @@ func methodText(h hwInfoer) string {
 	info := h.Info()
 	switch {
 	case info.HW:
-		return "解码 d3d11va/" + info.PixFmt
+		return locales.MethodHW(info.PixFmt)
 	case h.HWError() != "":
-		return "解码 软件（硬解不可用：" + shortText(h.HWError()) + "）"
+		return locales.MethodSoftNoHW(shortText(h.HWError()))
 	case info.PixFmt != "":
-		return "解码 软件/" + info.PixFmt
+		return locales.MethodSoft(info.PixFmt)
 	}
 	return ""
 }
@@ -185,20 +186,20 @@ func (d *hpDiag) lastError() string {
 func diagText(st hpstream.Stats, d *hpDiag) string {
 	resize := ""
 	if st.Resizes > 0 {
-		resize = fmt.Sprintf(" · 调整 %d 次", st.Resizes)
+		resize = locales.DiagResizes(int(st.Resizes))
 	}
-	s := fmt.Sprintf("HP：%s · 布局 %d×%d%s · offer %d/应答 %d · 视频包 %d（他处 %d，认证失败 %d，RTP %d）· 音频包 %d（RTP %d，认证失败 %d）· 声音 %d/%d/%d 缓冲 %dms · 帧 %d · 丢包 %d · 溢出 %d · 解码 %d/%d/%d",
-		st.Stage, st.LayoutW, st.LayoutH, resize, st.Offers, st.Answers, st.Datagrams, st.Foreign, st.AuthFail, st.RTP, st.AudioDatagrams, st.AudioRTP, st.AudioAuthFail,
-		d.audioFrames.Load(), d.audioErrs.Load(), d.audioLost.Load(), d.audioBufMs.Load(), st.Units, st.Lost, st.Overflow,
-		d.calls.Load(), d.images.Load(), d.errs.Load())
+	s := locales.DiagMain(st.Stage, st.LayoutW, st.LayoutH, resize, int(st.Offers), int(st.Answers), int(st.Datagrams), int(st.Foreign), int(st.AuthFail), int(st.RTP),
+		int(st.AudioDatagrams), int(st.AudioRTP), int(st.AudioAuthFail),
+		int(d.audioFrames.Load()), int(d.audioErrs.Load()), int(d.audioLost.Load()), int(d.audioBufMs.Load()), int(st.Units), int(st.Lost), int(st.Overflow),
+		int(d.calls.Load()), int(d.images.Load()), int(d.errs.Load()))
 	if m := d.decodeMethod(); m != "" {
 		s += " · " + m
 	}
 	if e := d.lastError(); e != "" {
-		s += " · 错误：" + e
+		s += " · " + locales.DiagError(e)
 	}
 	if e := d.lastAudioError(); e != "" {
-		s += " · 音频错误：" + e
+		s += " · " + locales.DiagAudioError(e)
 	}
 	return s
 }
@@ -219,8 +220,6 @@ func (a *activeSession) refreshDiag(now time.Time) {
 // hpNoUDPTimeout 是 offer 发出后等待第一个 UDP 数据报的时限。
 const hpNoUDPTimeout = 5 * time.Second
 
-const hpNoUDPHint = "offer 发出 5 秒后仍没有收到 Mac 的媒体数据（UDP）。请检查：主机地址是否为 Mac 能回包的地址（经虚拟组网连接时要填 Mac 在虚拟网里的地址）；防火墙是否放行入站 UDP 5900–5901。"
-
 // updateHint 在 offer 发出超过时限仍没有收到任何数据报时给出提示；收到数据报后清除并不再显示。
 func (a *activeSession) updateHint(st hpstream.Stats, now time.Time) {
 	if st.Datagrams > 0 || st.AudioDatagrams > 0 {
@@ -235,7 +234,7 @@ func (a *activeSession) updateHint(st hpstream.Stats, now time.Time) {
 		a.offeredAt = now
 	}
 	if now.Sub(a.offeredAt) > hpNoUDPTimeout {
-		a.hpHint.Set(hpNoUDPHint)
+		a.hpHint.Set(locales.HpNoUDPHint())
 	}
 }
 
@@ -609,11 +608,11 @@ func headerText(info string, st statsText, show showStats) string {
 func formatSpeed(n uint64) string {
 	switch {
 	case n < 1024:
-		return fmt.Sprintf("网速 %d B/s", n)
+		return locales.StatSpeed(fmt.Sprintf("%d B/s", n))
 	case n < 1024*1024:
-		return fmt.Sprintf("网速 %.1f KB/s", float64(n)/1024)
+		return locales.StatSpeed(fmt.Sprintf("%.1f KB/s", float64(n)/1024))
 	}
-	return fmt.Sprintf("网速 %.1f MB/s", float64(n)/(1024*1024))
+	return locales.StatSpeed(fmt.Sprintf("%.1f MB/s", float64(n)/(1024*1024)))
 }
 
 // formatDuration 把连接时长按整秒向下取整：不足 1 小时为 MM:SS，否则为 H:MM:SS。
@@ -623,22 +622,22 @@ func formatDuration(d time.Duration) string {
 		sec = 0
 	}
 	if sec < 3600 {
-		return fmt.Sprintf("时长 %02d:%02d", sec/60, sec%60)
+		return locales.StatDuration(fmt.Sprintf("%02d:%02d", sec/60, sec%60))
 	}
-	return fmt.Sprintf("时长 %d:%02d:%02d", sec/3600, sec%3600/60, sec%60)
+	return locales.StatDuration(fmt.Sprintf("%d:%02d:%02d", sec/3600, sec%3600/60, sec%60))
 }
 
 // formatMemory 用 1024 进制显示字节数，B 为整数，其余一位小数。
 func formatMemory(n uint64) string {
 	switch {
 	case n < 1<<10:
-		return fmt.Sprintf("内存 %d B", n)
+		return locales.StatMemory(fmt.Sprintf("%d B", n))
 	case n < 1<<20:
-		return fmt.Sprintf("内存 %.1f KB", float64(n)/(1<<10))
+		return locales.StatMemory(fmt.Sprintf("%.1f KB", float64(n)/(1<<10)))
 	case n < 1<<30:
-		return fmt.Sprintf("内存 %.1f MB", float64(n)/(1<<20))
+		return locales.StatMemory(fmt.Sprintf("%.1f MB", float64(n)/(1<<20)))
 	}
-	return fmt.Sprintf("内存 %.1f GB", float64(n)/(1<<30))
+	return locales.StatMemory(fmt.Sprintf("%.1f GB", float64(n)/(1<<30)))
 }
 
 // memoryUsage 返回本进程中 Go 运行时当前占用的内存：向操作系统申请的总量减去已归还的部分。
@@ -677,14 +676,14 @@ func (a *activeSession) startStats(c *ui.Context) {
 				latency = fmt.Sprintf("%d ms", rtt.Round(time.Millisecond).Milliseconds())
 			}
 		}
-		speed := "网速 --"
+		speed := locales.StatSpeed("--")
 		if n, ok := a.remote.BytesRead(); ok {
 			speed = formatSpeed(n - a.lastBytes)
 			a.lastBytes = n
 		}
 		a.stats.Set(statsText{
-			fps:      fmt.Sprintf("%d 帧/秒", a.frameCount),
-			latency:  "延迟 " + latency,
+			fps:      locales.StatFps(a.frameCount),
+			latency:  locales.StatLatency(latency),
 			speed:    speed,
 			duration: formatDuration(c.Now().Sub(a.startedAt)),
 			memory:   formatMemory(memoryUsage()),
@@ -698,45 +697,45 @@ func (a *activeSession) startStats(c *ui.Context) {
 
 // statsMenuButton 是顶栏的统计项显示菜单。
 func (a *activeSession) statsMenuButton(show showStats) {
-	ui.MenuButton("状态", func(m *ui.Menu) {
+	ui.MenuButton(locales.MenuStatus(), func(m *ui.Menu) {
 		toggle := func(name string, sig *ui.Signal[bool]) {
 			m.Item(name).Checked(sig.Peek()).OnClick(func() {
 				sig.Set(!sig.Peek())
 				a.img.Focus()
 			})
 		}
-		toggle("帧率", show.fps)
-		toggle("延迟", show.latency)
-		toggle("网速", show.speed)
-		toggle("时长", show.duration)
-		toggle("内存", show.memory)
+		toggle(locales.MenuFps(), show.fps)
+		toggle(locales.MenuLatency(), show.latency)
+		toggle(locales.MenuSpeed(), show.speed)
+		toggle(locales.MenuDuration(), show.duration)
+		toggle(locales.MenuMemory(), show.memory)
 		if a.hp {
-			toggle("调试信息", show.debug) // 控制高性能会话顶栏下面的诊断行
+			toggle(locales.MenuDebug(), show.debug) // 控制高性能会话顶栏下面的诊断行
 		}
 	})
 }
 
 // inputMenuButton 是顶栏的输入设置菜单。
 func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys func(bool), settings *profiles.Settings, persist func()) {
-	ui.MenuButton("输入", func(m *ui.Menu) {
-		m.Item("转发 Win、Alt+Tab 等").Checked(systemKeys.Peek()).OnClick(func() {
+	ui.MenuButton(locales.MenuInput(), func(m *ui.Menu) {
+		m.Item(locales.ForwardSystemKeys()).Checked(systemKeys.Peek()).OnClick(func() {
 			setKeys(!systemKeys.Peek())
 			a.img.Focus()
 		})
-		m.Item("滚轮反向").Checked(settings.ReverseScroll).OnClick(func() {
+		m.Item(locales.ReverseScroll()).Checked(settings.ReverseScroll).OnClick(func() {
 			settings.ReverseScroll = !settings.ReverseScroll
 			persist()
 			a.img.Focus()
 		})
-		m.Submenu("剪贴板", func(m *ui.Menu) {
-			m.Item("本机 → Mac").Checked(a.clipToMac.Load()).OnClick(func() {
+		m.Submenu(locales.Clipboard(), func(m *ui.Menu) {
+			m.Item(locales.ClipToMac()).Checked(a.clipToMac.Load()).OnClick(func() {
 				on := !a.clipToMac.Load()
 				a.clipToMac.Store(on)
 				settings.ClipboardToMac = on
 				persist()
 				a.img.Focus()
 			})
-			m.Item("Mac → 本机").Checked(a.clipFromMac.Load()).OnClick(func() {
+			m.Item(locales.ClipFromMac()).Checked(a.clipFromMac.Load()).OnClick(func() {
 				on := !a.clipFromMac.Load()
 				a.clipFromMac.Store(on)
 				settings.ClipboardFromMac = on
@@ -749,19 +748,19 @@ func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys fun
 
 // displayMenuButton 是顶栏的显示器选择菜单，当前显示器打勾；勾选以 Mac 回来的布局为准。
 func (a *activeSession) displayMenuButton() {
-	ui.MenuButton("显示器", func(m *ui.Menu) {
+	ui.MenuButton(locales.MenuDisplay(), func(m *ui.Menu) {
 		cur := a.curDisplay.Peek()
 		for i, d := range a.displays {
-			label := fmt.Sprintf("显示器 %d（%d×%d）", i+1, d.Points.Dx(), d.Points.Dy())
+			label := locales.DisplayItem(i+1, d.Points.Dx(), d.Points.Dy())
 			if d.Main {
-				label += " · 主屏"
+				label = locales.DisplayItemMain(i+1, d.Points.Dx(), d.Points.Dy())
 			}
 			m.Item(label).Checked(cur == d.ID).OnClick(func() {
 				a.displayer.put(displayChoice{id: d.ID})
 				a.img.Focus()
 			})
 		}
-		m.Item("全部显示器").Checked(cur == allDisplays).OnClick(func() {
+		m.Item(locales.AllDisplays()).Checked(cur == allDisplays).OnClick(func() {
 			a.displayer.put(displayChoice{all: true})
 			a.img.Focus()
 		})
@@ -786,17 +785,22 @@ func selectableDisplays(all []session.Display) []session.Display {
 
 // 缩放选项：前三项是固定系数，最后一项按窗口大小计算。
 var scaleChoices = []struct {
-	label  string
+	label  func() string
 	factor float64
-}{{"100%", 1}, {"75%", 0.75}, {"50%", 0.5}, {"适应窗口", 0}}
+}{
+	{func() string { return "100%" }, 1},
+	{func() string { return "75%" }, 0.75},
+	{func() string { return "50%" }, 0.5},
+	{locales.ScaleFit, 0},
+}
 
 const scaleFit = 3
 
 // scaleMenuButton 是顶栏的缩放选择菜单，当前选中的项打勾。
 func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
-	ui.MenuButton("缩放", func(m *ui.Menu) {
+	ui.MenuButton(locales.Scale(), func(m *ui.Menu) {
 		for i, ch := range scaleChoices {
-			m.Item(ch.label).Checked(sel.Peek() == i).OnClick(func() {
+			m.Item(ch.label()).Checked(sel.Peek() == i).OnClick(func() {
 				sel.Set(i)
 				if a.onScale != nil {
 					a.onScale(i)
@@ -810,15 +814,15 @@ func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
 
 // 高性能分辨率选项：第一项跟随窗口，其余为固定分辨率。下标保存在设备的 HPResolution 里。
 var hpResChoices = []struct {
-	label string
+	label func() string
 	size  image.Point
 }{
-	{"跟随窗口", image.Point{}},
-	{"3840×2160", image.Pt(3840, 2160)},
-	{"2560×1440", image.Pt(2560, 1440)},
-	{"1920×1080", image.Pt(1920, 1080)},
-	{"1600×900", image.Pt(1600, 900)},
-	{"1280×720", image.Pt(1280, 720)},
+	{locales.FollowWindow, image.Point{}},
+	{func() string { return "3840×2160" }, image.Pt(3840, 2160)},
+	{func() string { return "2560×1440" }, image.Pt(2560, 1440)},
+	{func() string { return "1920×1080" }, image.Pt(1920, 1080)},
+	{func() string { return "1600×900" }, image.Pt(1600, 900)},
+	{func() string { return "1280×720" }, image.Pt(1280, 720)},
 }
 
 // hpResIndex 把保存的下标限制在选项范围内，越界归 0（跟随窗口）。
@@ -831,9 +835,9 @@ func hpResIndex(i int) int {
 
 // hpResMenuButton 是高性能会话顶栏的分辨率菜单，当前选中的项打勾。
 func (a *activeSession) hpResMenuButton(sel *ui.Signal[int]) {
-	ui.MenuButton("分辨率", func(m *ui.Menu) {
+	ui.MenuButton(locales.Resolution(), func(m *ui.Menu) {
 		for i, ch := range hpResChoices {
-			m.Item(ch.label).Checked(sel.Peek() == i).OnClick(func() {
+			m.Item(ch.label()).Checked(sel.Peek() == i).OnClick(func() {
 				sel.Set(i)
 				if a.onHPRes != nil {
 					a.onHPRes(i)
@@ -990,6 +994,7 @@ func App(dial Dialer, store Store) func() {
 		editing := ui.NewSignal[*editForm](nil)
 		asking := ui.NewSignal[*askForm](nil)
 		deleting := ui.NewSignal("") // 等待确认删除的设备 ID
+		settingsOpen := ui.NewSignal(false)
 		errText := ui.NewSignal("")
 		connecting := ui.NewSignal("") // 正在连接的设备 ID，空串表示没在连接
 		current := ui.NewSignal[*activeSession](nil)
@@ -1308,7 +1313,7 @@ func App(dial Dialer, store Store) func() {
 							}
 							a.close()
 							current.Set(nil)
-							errText.Set("连接已断开：" + err.Error())
+							errText.Set(locales.ConnectionLost(err.Error()))
 						})
 						return
 					}
@@ -1354,7 +1359,7 @@ func App(dial Dialer, store Store) func() {
 								return
 							}
 							connecting.Set("")
-							errText.Set("连接失败：" + derr.Error())
+							errText.Set(locales.ConnectionFailed(derr.Error()))
 						})
 						return
 					}
@@ -1376,7 +1381,7 @@ func App(dial Dialer, store Store) func() {
 						if dec != nil {
 							dec.Close()
 						}
-						errText.Set("连接失败：" + err.Error())
+						errText.Set(locales.ConnectionFailed(err.Error()))
 						return
 					}
 					activeID = p.ID
@@ -1443,7 +1448,7 @@ func App(dial Dialer, store Store) func() {
 			if !ok {
 				return
 			}
-			p.ID, p.Name, p.SavePassword, p.LastUsed = profiles.NewID(), p.Title()+" 副本", false, time.Time{}
+			p.ID, p.Name, p.SavePassword, p.LastUsed = profiles.NewID(), locales.DuplicateName(p.Title()), false, time.Time{}
 			list.Set(append(slices.Clone(list.Peek()), p))
 			persist()
 		}
@@ -1521,7 +1526,7 @@ func App(dial Dialer, store Store) func() {
 							persist()
 						})
 					}
-					ui.Button("断开").OnClick(disconnect)
+					ui.Button(locales.Disconnect()).OnClick(disconnect)
 				})
 				// 高性能会话的诊断行，放在顶栏下面，不遮挡画面。
 				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && show.debug.Get() && a.diag.Get() != "" }, func() {
@@ -1548,7 +1553,7 @@ func App(dial Dialer, store Store) func() {
 					}
 					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 						// 焦点留在画面，不弹出本地输入法。
-						a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
+						a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label(locales.RemoteScreen()).Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
 						a.bindMouse(a.img, func() bool { return settings.ReverseScroll })
 						a.bindKeyboard(a.img)
 						a.bindClipboard()
@@ -1561,26 +1566,27 @@ func App(dial Dialer, store Store) func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Padding(16)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Spacer()
-					ui.Button("+").Label("添加设备").OnClick(func() {
+					ui.Button(locales.Settings).OnClick(func() { settingsOpen.Set(true) })
+					ui.Button("+").Label(locales.AddDevice()).OnClick(func() {
 						editing.Set(newEditForm(profiles.Profile{ID: profiles.NewID()}, true))
 					})
-					ui.SearchField(query).Placeholder("搜索").Label("搜索").Style(s.Width(200))
+					ui.SearchField(query).Placeholder(locales.Search()).Label(locales.Search()).Style(s.Width(200))
 				})
-				ui.Text("保存的设备").Style(s.FontWeight(s.Bold))
+				ui.Text(locales.SavedDevices).Style(s.FontWeight(s.Bold))
 				if loadErr != nil {
-					ui.Text("读取配置失败：" + loadErr.Error()).Style(s.TextColor(s.Palette.Danger))
+					ui.Text(locales.LoadConfigFailed(loadErr.Error())).Style(s.TextColor(s.Palette.Danger))
 				}
 				ui.Show(func() bool { return errText.Get() != "" }, func() {
 					ui.Text(errText).Style(s.TextColor(s.Palette.Danger))
 				})
 				ui.Show(func() bool { return len(list.Get()) == 0 }, func() {
-					ui.Text("还没有保存的设备，点 + 添加")
+					ui.Text(locales.NoDevices)
 				}, func() {
 					ui.GridView(shown, func(p profiles.Profile) string { return p.ID }, func(p profiles.Profile, r ui.ListRow) {
 						deviceCard(p, r, actions)
 					}).CellSize(200, 120).Select(sel).OnActivate(func(p profiles.Profile) { connectProfile(p.ID) }).
 						ItemLabel(func(p profiles.Profile) string { return p.Title() }).
-						Label("保存的设备").Style(s.Grow(1), s.Gap(12))
+						Label(locales.SavedDevices()).Style(s.Grow(1), s.Gap(12))
 				})
 
 				ui.DialogFor(editing, func(f *editForm, panel ui.Element) {
@@ -1592,13 +1598,16 @@ func App(dial Dialer, store Store) func() {
 						dialProfile(f.p, f.pw.Peek(), f.save.Peek())
 					}, func() { asking.Set(nil) })
 				})
+				ui.Dialog(settingsOpen, func(panel ui.Element) {
+					settingsDialog(panel, func() { settingsOpen.Set(false) })
+				})
 				ui.DialogFor(deleting, func(id string, panel ui.Element) {
 					p, _ := find(id)
-					panel.Label("删除设备").Style(s.Width(340), s.Gap(8))
-					ui.Text("删除 " + p.Title() + "？")
+					panel.Label(locales.DeleteDevice()).Style(s.Width(340), s.Gap(8))
+					ui.Text(locales.DeleteDeviceConfirm(p.Title()))
 					ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-						ui.Button("取消").OnClick(func() { deleting.Set("") })
-						ui.PrimaryButton("删除").OnClick(func() { deleteProfile(id) })
+						ui.Button(locales.Cancel()).OnClick(func() { deleting.Set("") })
+						ui.PrimaryButton(locales.Delete()).OnClick(func() { deleteProfile(id) })
 					})
 				})
 			})
@@ -1711,7 +1720,7 @@ func buttonBit(button int) uint8 {
 func (a *activeSession) presetButton(onChange func(toPC bool)) {
 	ui.Button(func() string {
 		if a.preset.Get() == input.PresetPC {
-			return "Mac 键位"
+			return locales.MacKeys()
 		}
 		return "Ctrl→⌘"
 	}).OnClick(func() {

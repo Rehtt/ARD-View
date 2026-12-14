@@ -673,7 +673,7 @@ func TestHPMouseLetterbox(t *testing.T) {
 func hpResIdx(t *testing.T, label string) int {
 	t.Helper()
 	for i, ch := range hpResChoices {
-		if ch.label == label {
+		if ch.label() == label {
 			return i
 		}
 	}

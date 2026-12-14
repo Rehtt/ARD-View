@@ -1,0 +1,547 @@
+{
+  "@@locale": "en",
+  "addDevice": "Add device",
+  "@addDevice": {
+    "description": "Button label and dialog title for adding a device."
+  },
+  "settings": "Settings",
+  "@settings": {
+    "description": "Settings button and dialog title."
+  },
+  "settingsLanguage": "Language",
+  "@settingsLanguage": {
+    "description": "Label of the language choice in settings."
+  },
+  "settingsFollowSystem": "Follow system",
+  "@settingsFollowSystem": {
+    "description": "Language option that follows the system language."
+  },
+  "settingsVersion": "Version {version}",
+  "@settingsVersion": {
+    "description": "Program version in settings.",
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "settingsVersionDev": "Version: development build",
+  "@settingsVersionDev": {
+    "description": "Shown in settings when the program has no version number."
+  },
+  "close": "Close",
+  "@close": {
+    "description": "Button that closes a dialog."
+  },
+  "search": "Search",
+  "@search": {
+    "description": "Search field placeholder and label."
+  },
+  "savedDevices": "Saved devices",
+  "@savedDevices": {
+    "description": "Heading and accessible name of the device grid."
+  },
+  "noDevices": "No saved devices yet. Click + to add one",
+  "@noDevices": {
+    "description": "Empty device list hint."
+  },
+  "loadConfigFailed": "Failed to read configuration: {error}",
+  "@loadConfigFailed": {
+    "description": "Shown when the profile file cannot be read.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "permission denied"
+      }
+    }
+  },
+  "connectionLost": "Connection lost: {error}",
+  "@connectionLost": {
+    "description": "Shown when an established connection drops.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "EOF"
+      }
+    }
+  },
+  "connectionFailed": "Connection failed: {error}",
+  "@connectionFailed": {
+    "description": "Shown when connecting fails.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "timeout"
+      }
+    }
+  },
+  "deleteDevice": "Delete device",
+  "@deleteDevice": {
+    "description": "Delete confirmation dialog name."
+  },
+  "deleteDeviceConfirm": "Delete {name}?",
+  "@deleteDeviceConfirm": {
+    "description": "Delete confirmation question.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "mac.local"
+      }
+    }
+  },
+  "cancel": "Cancel",
+  "@cancel": {
+    "description": "Cancel button."
+  },
+  "delete": "Delete",
+  "@delete": {
+    "description": "Delete button."
+  },
+  "disconnect": "Disconnect",
+  "@disconnect": {
+    "description": "Button that ends the session."
+  },
+  "remoteScreen": "Remote screen",
+  "@remoteScreen": {
+    "description": "Accessible name of the remote screen."
+  },
+  "remoteCursor": "Remote cursor",
+  "@remoteCursor": {
+    "description": "Accessible name of the remote cursor image."
+  },
+  "duplicateName": "{name} copy",
+  "@duplicateName": {
+    "description": "Name given to a duplicated device.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "mac.local"
+      }
+    }
+  },
+  "noCredentials": "No credentials",
+  "@noCredentials": {
+    "description": "Second line of a device card without a saved password."
+  },
+  "connect": "Connect",
+  "@connect": {
+    "description": "Menu item and button that connects."
+  },
+  "configure": "Configure…",
+  "@configure": {
+    "description": "Menu item that edits a device."
+  },
+  "duplicate": "Duplicate",
+  "@duplicate": {
+    "description": "Menu item that duplicates a device."
+  },
+  "deleteEllipsis": "Delete…",
+  "@deleteEllipsis": {
+    "description": "Menu item that deletes a device."
+  },
+  "connecting": "Connecting",
+  "@connecting": {
+    "description": "Accessible name of the connecting spinner."
+  },
+  "errHostEmpty": "Host cannot be empty",
+  "@errHostEmpty": {
+    "description": "Validation error."
+  },
+  "errPortInvalid": "Port must be an integer from 1 to 65535",
+  "@errPortInvalid": {
+    "description": "Validation error."
+  },
+  "errUserEmpty": "Username cannot be empty",
+  "@errUserEmpty": {
+    "description": "Validation error."
+  },
+  "configureDevice": "Configure device",
+  "@configureDevice": {
+    "description": "Edit dialog title."
+  },
+  "passwordUnchanged": "Leave unchanged",
+  "@passwordUnchanged": {
+    "description": "Password field placeholder when editing."
+  },
+  "password": "Password",
+  "@password": {
+    "description": "Password field label."
+  },
+  "nameOptional": "Name (optional)",
+  "@nameOptional": {
+    "description": "Name field placeholder."
+  },
+  "name": "Name",
+  "@name": {
+    "description": "Name field label."
+  },
+  "host": "Host",
+  "@host": {
+    "description": "Host field."
+  },
+  "port": "Port",
+  "@port": {
+    "description": "Port field."
+  },
+  "username": "Username",
+  "@username": {
+    "description": "Username field."
+  },
+  "savePassword": "Save password",
+  "@savePassword": {
+    "description": "Checkbox."
+  },
+  "qualityLossless": "Lossless",
+  "@qualityLossless": {
+    "description": "Quality option."
+  },
+  "qualityHighPerformance": "High performance",
+  "@qualityHighPerformance": {
+    "description": "Quality option."
+  },
+  "quality": "Quality",
+  "@quality": {
+    "description": "Quality control label."
+  },
+  "scale": "Scale",
+  "@scale": {
+    "description": "Scale control and menu label."
+  },
+  "scaleFit": "Fit window",
+  "@scaleFit": {
+    "description": "Scale option."
+  },
+  "save": "Save",
+  "@save": {
+    "description": "Save button."
+  },
+  "enterPassword": "Enter password",
+  "@enterPassword": {
+    "description": "Password dialog name."
+  },
+  "followWindow": "Follow window",
+  "@followWindow": {
+    "description": "Resolution option."
+  },
+  "resolution": "Resolution",
+  "@resolution": {
+    "description": "Resolution menu."
+  },
+  "menuStatus": "Status",
+  "@menuStatus": {
+    "description": "Header menu."
+  },
+  "menuFps": "Frame rate",
+  "@menuFps": {
+    "description": "Status menu item."
+  },
+  "menuLatency": "Latency",
+  "@menuLatency": {
+    "description": "Status menu item."
+  },
+  "menuSpeed": "Network speed",
+  "@menuSpeed": {
+    "description": "Status menu item."
+  },
+  "menuDuration": "Duration",
+  "@menuDuration": {
+    "description": "Status menu item."
+  },
+  "menuMemory": "Memory",
+  "@menuMemory": {
+    "description": "Status menu item."
+  },
+  "menuDebug": "Debug info",
+  "@menuDebug": {
+    "description": "Status menu item."
+  },
+  "menuInput": "Input",
+  "@menuInput": {
+    "description": "Header menu."
+  },
+  "forwardSystemKeys": "Forward Win, Alt+Tab, etc.",
+  "@forwardSystemKeys": {
+    "description": "Input menu item."
+  },
+  "reverseScroll": "Reverse scrolling",
+  "@reverseScroll": {
+    "description": "Input menu item."
+  },
+  "clipboard": "Clipboard",
+  "@clipboard": {
+    "description": "Input submenu."
+  },
+  "clipToMac": "This PC → Mac",
+  "@clipToMac": {
+    "description": "Clipboard menu item."
+  },
+  "clipFromMac": "Mac → This PC",
+  "@clipFromMac": {
+    "description": "Clipboard menu item."
+  },
+  "menuDisplay": "Display",
+  "@menuDisplay": {
+    "description": "Header menu."
+  },
+  "displayItem": "Display {n, number, ::group-off} ({w, number, ::group-off}×{h, number, ::group-off})",
+  "@displayItem": {
+    "description": "Menu item for one display.",
+    "placeholders": {
+      "n": {
+        "type": "int",
+        "example": "1"
+      },
+      "w": {
+        "type": "int",
+        "example": "1920"
+      },
+      "h": {
+        "type": "int",
+        "example": "1080"
+      }
+    }
+  },
+  "displayItemMain": "Display {n, number, ::group-off} ({w, number, ::group-off}×{h, number, ::group-off}) · Main",
+  "@displayItemMain": {
+    "description": "Menu item for the main display.",
+    "placeholders": {
+      "n": {
+        "type": "int",
+        "example": "1"
+      },
+      "w": {
+        "type": "int",
+        "example": "1920"
+      },
+      "h": {
+        "type": "int",
+        "example": "1080"
+      }
+    }
+  },
+  "allDisplays": "All displays",
+  "@allDisplays": {
+    "description": "Menu item."
+  },
+  "macKeys": "Mac keys",
+  "@macKeys": {
+    "description": "Button shown while PC key mapping is active."
+  },
+  "statFps": "{n, number, ::group-off} fps",
+  "@statFps": {
+    "description": "Header: frames per second.",
+    "placeholders": {
+      "n": {
+        "type": "int",
+        "example": "60"
+      }
+    }
+  },
+  "statLatency": "Latency {value}",
+  "@statLatency": {
+    "description": "Header: latency; value is like 12 ms.",
+    "placeholders": {
+      "value": {
+        "type": "String",
+        "example": "12 ms"
+      }
+    }
+  },
+  "statSpeed": "Speed {value}",
+  "@statSpeed": {
+    "description": "Header: network speed; value is like 1.5 MB/s.",
+    "placeholders": {
+      "value": {
+        "type": "String",
+        "example": "1.5 MB/s"
+      }
+    }
+  },
+  "statDuration": "Duration {value}",
+  "@statDuration": {
+    "description": "Header: session duration; value is like 01:23.",
+    "placeholders": {
+      "value": {
+        "type": "String",
+        "example": "01:23"
+      }
+    }
+  },
+  "statMemory": "Memory {value}",
+  "@statMemory": {
+    "description": "Header: memory use; value is like 12.5 MB.",
+    "placeholders": {
+      "value": {
+        "type": "String",
+        "example": "12.5 MB"
+      }
+    }
+  },
+  "diagResizes": " · Resizes {n, number, ::group-off}",
+  "@diagResizes": {
+    "description": "Diagnostics fragment.",
+    "placeholders": {
+      "n": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
+  "diagMain": "HP: {stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::group-off}/answer {answers, number, ::group-off} · video packets {video, number, ::group-off} (other {foreign, number, ::group-off}, auth failed {authFail, number, ::group-off}, RTP {rtp, number, ::group-off}) · audio packets {audio, number, ::group-off} (RTP {audioRtp, number, ::group-off}, auth failed {audioAuthFail, number, ::group-off}) · sound {frames, number, ::group-off}/{audioErrs, number, ::group-off}/{audioLost, number, ::group-off} buffer {bufMs, number, ::group-off}ms · frames {units, number, ::group-off} · lost {lost, number, ::group-off} · overflow {overflow, number, ::group-off} · decode {calls, number, ::group-off}/{images, number, ::group-off}/{errs, number, ::group-off}",
+  "@diagMain": {
+    "description": "High-performance session diagnostics line.",
+    "placeholders": {
+      "stage": {
+        "type": "String",
+        "example": "waiting"
+      },
+      "w": {
+        "type": "int",
+        "example": "1920"
+      },
+      "h": {
+        "type": "int",
+        "example": "1080"
+      },
+      "resize": {
+        "type": "String",
+        "example": " · Resizes 1"
+      },
+      "offers": {
+        "type": "int",
+        "example": "1"
+      },
+      "answers": {
+        "type": "int",
+        "example": "1"
+      },
+      "video": {
+        "type": "int",
+        "example": "10"
+      },
+      "foreign": {
+        "type": "int",
+        "example": "0"
+      },
+      "authFail": {
+        "type": "int",
+        "example": "0"
+      },
+      "rtp": {
+        "type": "int",
+        "example": "10"
+      },
+      "audio": {
+        "type": "int",
+        "example": "10"
+      },
+      "audioRtp": {
+        "type": "int",
+        "example": "10"
+      },
+      "audioAuthFail": {
+        "type": "int",
+        "example": "0"
+      },
+      "frames": {
+        "type": "int",
+        "example": "10"
+      },
+      "audioErrs": {
+        "type": "int",
+        "example": "0"
+      },
+      "audioLost": {
+        "type": "int",
+        "example": "0"
+      },
+      "bufMs": {
+        "type": "int",
+        "example": "40"
+      },
+      "units": {
+        "type": "int",
+        "example": "10"
+      },
+      "lost": {
+        "type": "int",
+        "example": "0"
+      },
+      "overflow": {
+        "type": "int",
+        "example": "0"
+      },
+      "calls": {
+        "type": "int",
+        "example": "10"
+      },
+      "images": {
+        "type": "int",
+        "example": "10"
+      },
+      "errs": {
+        "type": "int",
+        "example": "0"
+      }
+    }
+  },
+  "diagError": "Error: {error}",
+  "@diagError": {
+    "description": "Diagnostics fragment.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "x"
+      }
+    }
+  },
+  "diagAudioError": "Audio error: {error}",
+  "@diagAudioError": {
+    "description": "Diagnostics fragment.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "x"
+      }
+    }
+  },
+  "methodHW": "Decode d3d11va/{format}",
+  "@methodHW": {
+    "description": "Decoder method.",
+    "placeholders": {
+      "format": {
+        "type": "String",
+        "example": "nv12"
+      }
+    }
+  },
+  "methodSoftNoHW": "Decode software (hardware decoding unavailable: {error})",
+  "@methodSoftNoHW": {
+    "description": "Decoder method.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "x"
+      }
+    }
+  },
+  "methodSoft": "Decode software/{format}",
+  "@methodSoft": {
+    "description": "Decoder method.",
+    "placeholders": {
+      "format": {
+        "type": "String",
+        "example": "yuv420p"
+      }
+    }
+  },
+  "hpNoUDPHint": "No media data (UDP) from the Mac 5 seconds after the offer was sent. Check that the host address is one the Mac can reply to (over a virtual network, use the Mac's address on that network) and that the firewall allows inbound UDP 5900–5901.",
+  "@hpNoUDPHint": {
+    "description": "Hint shown when no UDP data arrives."
+  },
+  "noSavedPassword": "No saved password",
+  "@noSavedPassword": {
+    "description": "Error text for a missing saved password."
+  }
+}

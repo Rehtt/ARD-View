@@ -4,5 +4,6 @@
   "version": "0.1.0",
   "copyright": "© 2026 Rehtt",
   "main": "./cmd/ard",
-  "resourcesExclude": ["icon.png", "icon-dev.png"]
+  "resourcesExclude": ["icon.png", "icon-dev.png"],
+  "i18n": {"dir": "ui/locales", "source": "en"}
 }

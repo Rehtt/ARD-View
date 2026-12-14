@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Rehtt/ard-view/internal/profiles"
+	"github.com/Rehtt/ard-view/ui/locales"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -34,7 +35,7 @@ func matchProfile(p profiles.Profile, q string) bool {
 
 // deviceCard 构建网格里一张设备卡片。卡片的无障碍名称由 GridView 的 ItemLabel 给出（Title）。
 func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
-	secondLine := "无凭据"
+	secondLine := locales.NoCredentials()
 	if p.SavePassword {
 		secondLine = p.User
 	}
@@ -42,11 +43,11 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		ui.GradientFill(cardGradient), s.Radius(12), s.Padding(12),
 		s.Align(s.Stretch), s.Justify(s.SpaceBetween), s.TextColor(s.RGB(255, 255, 255)),
 	).ContextMenu(func(m *ui.Menu) {
-		m.Item("连接").OnClick(func() { act.connect(p.ID) })
+		m.Item(locales.Connect()).OnClick(func() { act.connect(p.ID) })
 		m.Separator()
-		m.Item("配置…").OnClick(func() { act.edit(p.ID) })
-		m.Item("复制").OnClick(func() { act.duplicate(p.ID) })
-		m.Item("删除…").OnClick(func() { act.remove(p.ID) })
+		m.Item(locales.Configure()).OnClick(func() { act.edit(p.ID) })
+		m.Item(locales.Duplicate()).OnClick(func() { act.duplicate(p.ID) })
+		m.Item(locales.DeleteEllipsis()).OnClick(func() { act.remove(p.ID) })
 	})
 	ui.Row().Style(s.Align(s.Center)).Children(func() {
 		ui.Text("Mac").Style(
@@ -54,7 +55,7 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		)
 		ui.Spacer()
 		ui.Show(func() bool { return act.connecting(p.ID) }, func() {
-			ui.Spinner().Label("连接中").Style(s.TextColor(s.RGB(255, 255, 255)))
+			ui.Spinner().Label(locales.Connecting()).Style(s.TextColor(s.RGB(255, 255, 255)))
 		})
 	})
 	ui.Column().Children(func() {
@@ -99,11 +100,11 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	port, perr := strconv.Atoi(strings.TrimSpace(f.port.Peek()))
 	switch {
 	case p.Host == "":
-		return p, "主机不能为空"
+		return p, locales.ErrHostEmpty()
 	case perr != nil || port < 1 || port > 65535:
-		return p, "端口必须是 1 到 65535 的整数"
+		return p, locales.ErrPortInvalid()
 	case p.User == "":
-		return p, "用户名不能为空"
+		return p, locales.ErrUserEmpty()
 	}
 	p.Port = port
 	p.Adaptive = f.quality.Peek() == 1
@@ -114,31 +115,31 @@ func (f *editForm) validate() (profiles.Profile, string) {
 
 // editDialog 构建编辑对话框的内容。
 func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
-	title := "配置设备"
-	pwHint := "不修改"
+	title := locales.ConfigureDevice()
+	pwHint := locales.PasswordUnchanged()
 	if f.isNew {
-		title, pwHint = "添加设备", "密码"
+		title, pwHint = locales.AddDevice(), locales.Password()
 	}
 	panel.Label(title).Style(s.Width(380), s.Gap(8))
 	ui.Text(title).Style(s.FontWeight(s.Bold))
-	ui.TextInput(f.name).Placeholder("名称（可空）").Label("名称")
-	ui.TextInput(f.host).Placeholder("主机").Label("主机")
-	ui.TextInput(f.port).Placeholder("端口").Label("端口")
-	ui.TextInput(f.user).Placeholder("用户名").Label("用户名")
-	ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label("密码")
-	ui.Checkbox(f.save, "保存密码")
-	ui.Segmented(f.quality, "无损", "Adaptive", "高性能").Label("画质")
+	ui.TextInput(f.name).Placeholder(locales.NameOptional()).Label(locales.Name())
+	ui.TextInput(f.host).Placeholder(locales.Host()).Label(locales.Host())
+	ui.TextInput(f.port).Placeholder(locales.Port()).Label(locales.Port())
+	ui.TextInput(f.user).Placeholder(locales.Username()).Label(locales.Username())
+	ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
+	ui.Checkbox(f.save, locales.SavePassword())
+	ui.Segmented(f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance()).Label(locales.Quality())
 	labels := make([]string, len(scaleChoices))
 	for i, ch := range scaleChoices {
-		labels[i] = ch.label
+		labels[i] = ch.label()
 	}
-	ui.Segmented(f.scale, labels...).Label("缩放")
+	ui.Segmented(f.scale, labels...).Label(locales.Scale())
 	ui.Show(func() bool { return f.err.Get() != "" }, func() {
 		ui.Text(f.err).Style(s.TextColor(s.Palette.Danger))
 	})
 	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-		ui.Button("取消").OnClick(onCancel)
-		ui.PrimaryButton("保存").OnClick(onSave)
+		ui.Button(locales.Cancel()).OnClick(onCancel)
+		ui.PrimaryButton(locales.Save()).OnClick(onSave)
 	})
 }
 
@@ -155,12 +156,12 @@ func newAskForm(p profiles.Profile) *askForm {
 
 // askDialog 构建输入密码对话框的内容。
 func askDialog(f *askForm, panel ui.Element, onConnect, onCancel func()) {
-	panel.Label("输入密码").Style(s.Width(340), s.Gap(8))
+	panel.Label(locales.EnterPassword()).Style(s.Width(340), s.Gap(8))
 	ui.Text(f.p.Title()).Style(s.FontWeight(s.Bold))
-	ui.TextInput(f.pw).Password(true).Placeholder("密码").OnSubmit(onConnect).Label("密码").Focus()
-	ui.Checkbox(f.save, "保存密码")
+	ui.TextInput(f.pw).Password(true).Placeholder(locales.Password()).OnSubmit(onConnect).Label(locales.Password()).Focus()
+	ui.Checkbox(f.save, locales.SavePassword())
 	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-		ui.Button("取消").OnClick(onCancel)
-		ui.PrimaryButton("连接").OnClick(onConnect)
+		ui.Button(locales.Cancel()).OnClick(onCancel)
+		ui.PrimaryButton(locales.Connect()).OnClick(onConnect)
 	})
 }

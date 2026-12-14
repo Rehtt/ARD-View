@@ -5,11 +5,17 @@ import (
 	"path/filepath"
 
 	"github.com/Rehtt/ard-view/internal/profiles"
+	"github.com/Rehtt/ard-view/ui/locales"
 	"github.com/egoist/mygo"
 )
 
 // ErrNoPassword 表示 Store 里没有这台设备保存的密码。
-var ErrNoPassword = errors.New("没有保存的密码")
+var ErrNoPassword error = noPasswordError{}
+
+// noPasswordError 的文字在调用 Error 时按当前语言取，不在包初始化时固定。
+type noPasswordError struct{}
+
+func (noPasswordError) Error() string { return locales.NoSavedPassword() }
 
 // Store 是设备列表、偏好和密码的存储。
 // 除 Load 外，调用方都不在主线程调用这些方法（它们可能阻塞，如解锁凭据管理器）。

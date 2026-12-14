@@ -82,6 +82,7 @@ internal/
   clipboard/             剪贴板同步（AutoPasteboard 0x15）
   config/                连接配置与凭据存储
 ui/                      mygo 视图：连接页、会话窗口、状态栏
+ui/locales/              界面文字的多语言目录（en、zh-Hans、zh-Hant），catalog_gen.go 由 go tool mygo generate 生成
 tools/ardprobe/          命令行探测工具：列出认证类型，完成登录，把首帧保存为 PNG
 ```
 
