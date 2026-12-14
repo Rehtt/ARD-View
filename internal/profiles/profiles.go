@@ -42,13 +42,14 @@ type Profile struct {
 
 // Settings 是全局偏好。
 type Settings struct {
-	ShowFPS      bool `json:"showFps"`
-	ShowLatency  bool `json:"showLatency"`
-	ShowSpeed    bool `json:"showSpeed"`
-	ShowDuration bool `json:"showDuration"`
-	ShowMemory   bool `json:"showMemory"`
-	SystemKeys   bool `json:"systemKeys"`
-	ShowDebug    bool `json:"showDebug"` // 高性能会话显示诊断行，默认隐藏
+	ShowFPS       bool `json:"showFps"`
+	ShowLatency   bool `json:"showLatency"`
+	ShowSpeed     bool `json:"showSpeed"`
+	ShowDuration  bool `json:"showDuration"`
+	ShowMemory    bool `json:"showMemory"`
+	SystemKeys    bool `json:"systemKeys"`
+	ShowDebug     bool `json:"showDebug"` // 高性能会话显示诊断行，默认隐藏
+	ReverseScroll bool `json:"reverseScroll"`
 }
 
 // DefaultSettings 返回默认偏好：五项统计都显示，系统键关闭。

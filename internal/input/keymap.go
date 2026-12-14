@@ -4,9 +4,9 @@ package input
 type Preset int
 
 const (
-	// PresetMac：Ctrl→Command，Alt→Option，Win→Control。习惯 Mac 快捷键位置（Ctrl+C 复制）。默认值。
+	// PresetMac：Ctrl→Command，Alt→Option，Win→Control。习惯 Mac 快捷键位置（Ctrl+C 复制）。
 	PresetMac Preset = iota
-	// PresetPC：按 Mac 键盘位置：Ctrl→Control，Win→Option，Alt→Command；右 Ctrl→Option。
+	// PresetPC：按 Mac 键盘位置：Ctrl→Control，Win→Option，Alt→Command；右 Ctrl→Option。会话默认值。
 	PresetPC
 )
 

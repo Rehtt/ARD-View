@@ -657,11 +657,16 @@ func (a *activeSession) statsMenuButton(show showStats) {
 	})
 }
 
-// systemKeysMenuButton 是顶栏的系统键转发开关，默认关闭。
-func (a *activeSession) systemKeysMenuButton(on *ui.Signal[bool], set func(bool)) {
-	ui.MenuButton("系统键", func(m *ui.Menu) {
-		m.Item("转发 Win、Alt+Tab 等").Checked(on.Peek()).OnClick(func() {
-			set(!on.Peek())
+// inputMenuButton 是顶栏的输入设置菜单。
+func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys func(bool), reverseScroll *bool, persist func()) {
+	ui.MenuButton("输入", func(m *ui.Menu) {
+		m.Item("转发 Win、Alt+Tab 等").Checked(systemKeys.Peek()).OnClick(func() {
+			setKeys(!systemKeys.Peek())
+			a.img.Focus()
+		})
+		m.Item("滚轮反向").Checked(*reverseScroll).OnClick(func() {
+			*reverseScroll = !*reverseScroll
+			persist()
 			a.img.Focus()
 		})
 	})
@@ -918,7 +923,6 @@ func App(dial Dialer, store Store) func() {
 		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
 		hpResSel := ui.NewSignal(0) // 高性能分辨率选择（hpResChoices 下标），连接时取自设备
 		systemKeys := ui.NewSignal(false)
-		wantKeys := settings.SystemKeys // 偏好为开：第一次进入会话时在主线程安装钩子
 		var filter winhook.Filter
 		var uninstallHook func()
 
@@ -995,6 +999,7 @@ func App(dial Dialer, store Store) func() {
 				return
 			}
 			st.SystemKeys = settings.SystemKeys
+			st.ReverseScroll = settings.ReverseScroll
 			settings = st
 			persist()
 		})
@@ -1054,9 +1059,9 @@ func App(dial Dialer, store Store) func() {
 		// presetKeys 在预设切换后调用：toPC 为 true 表示切到"Mac 键位"。
 		presetKeys := func(toPC bool) {
 			if toPC {
-				prev := systemKeys.Peek()
+				prev := settings.SystemKeys
 				applyKeys(true)
-				if systemKeys.Peek() {
+				if autoKeys == nil && systemKeys.Peek() {
 					autoKeys = &prev
 				}
 			} else if autoKeys != nil {
@@ -1107,7 +1112,7 @@ func App(dial Dialer, store Store) func() {
 				hpResSel:    hpResSel,
 				effScale:    1,
 				lastReq:     1,
-				preset:      ui.NewSignal(input.PresetMac),
+				preset:      ui.NewSignal(input.PresetPC),
 				keys:        map[uint16]uint32{},
 				fbSize:      ui.NewSignal(image.Point{}),
 				cursorCache: make(map[uint32]*cursorShape),
@@ -1125,10 +1130,7 @@ func App(dial Dialer, store Store) func() {
 					}
 				},
 			}
-			if wantKeys {
-				wantKeys = false
-				setSystemKeys(true)
-			}
+			presetKeys(true)
 			go func() {
 				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
 				if err := a.queue.Run(); err != nil {
@@ -1423,7 +1425,7 @@ func App(dial Dialer, store Store) func() {
 							a.scaleMenuButton(scaleSel)
 						}
 						a.statsMenuButton(show)
-						a.systemKeysMenuButton(systemKeys, userSetKeys)
+						a.inputMenuButton(systemKeys, userSetKeys, &settings.ReverseScroll, persist)
 						a.presetButton(presetKeys)
 					}
 					ui.Button("断开").OnClick(disconnect)
@@ -1454,7 +1456,7 @@ func App(dial Dialer, store Store) func() {
 					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 						// 焦点留在画面，不弹出本地输入法。
 						a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label("远程画面").Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
-						a.bindMouse(a.img)
+						a.bindMouse(a.img, func() bool { return settings.ReverseScroll })
 						a.bindKeyboard(a.img)
 						a.bindClipboard()
 						a.bindScale()
@@ -1513,7 +1515,7 @@ func App(dial Dialer, store Store) func() {
 
 // bindMouse 把图像元素上的鼠标事件换算成帧缓冲坐标，交给发送队列。
 // 事件处理器都在主线程，只入队，不做网络 IO。元素尺寸和帧尺寸每次现取。
-func (a *activeSession) bindMouse(img ui.Element) {
+func (a *activeSession) bindMouse(img ui.Element, reverseScroll func() bool) {
 	// convert 把元素框内的点换算成帧缓冲坐标；还没有帧或会话已关闭时 ok 为假。
 	convert := func(x, y float32) (px, py int, inside, ok bool) {
 		fb := a.fbSize.Peek()
@@ -1584,6 +1586,9 @@ func (a *activeSession) bindMouse(img ui.Element) {
 			return true
 		}
 		// DIP 当作点数；小数部分留到下次。
+		if reverseScroll() {
+			ev.DX, ev.DY = -ev.DX, -ev.DY
+		}
 		a.scrollX += ev.DX
 		a.scrollY += ev.DY
 		dx, dy := int(a.scrollX), int(a.scrollY)

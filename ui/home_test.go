@@ -924,6 +924,44 @@ func TestWheel(t *testing.T) {
 	}
 }
 
+func TestReverseScroll(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, dialed, reply := setupWith(t, st)
+	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
+	box := withFrame(t, tt, r, 200, 100)
+	if err := tt.Click("输入"); err != nil {
+		t.Fatal(err)
+	}
+	if menuChecked(t, tt)["滚轮反向"] {
+		t.Fatal("滚轮反向默认不应勾选")
+	}
+	if err := tt.ChooseMenuItem("滚轮反向"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("远程画面") {
+		t.Fatal("切换滚轮方向后焦点应回到画面")
+	}
+	untilSaved(t, tt, st, "保存滚轮反向", func(d profiles.Data) bool { return d.Settings.ReverseScroll })
+	if err := tt.Click("输入"); err != nil {
+		t.Fatal(err)
+	}
+	if !menuChecked(t, tt)["滚轮反向"] {
+		t.Fatal("滚轮反向应勾选")
+	}
+	tt.Key(0, ui.KeyEscape)
+	for range 3 {
+		tt.Wheel(box.Center(), 0.4, -0.8, true, 0)
+	}
+	var scrolls []sentEvent
+	until(t, tt, "收到反向滚轮事件", func() bool {
+		scrolls = slices.DeleteFunc(r.events(), func(e sentEvent) bool { return !e.scroll })
+		return len(scrolls) >= 2
+	})
+	if len(scrolls) != 2 || scrolls[0].dx != 0 || scrolls[0].dy != 1 || scrolls[1].dx != -1 || scrolls[1].dy != 1 {
+		t.Fatalf("滚轮事件 %+v，期望 (0,1) 和 (-1,1)", scrolls)
+	}
+}
+
 func TestPreciseWheelAccumulates(t *testing.T) {
 	tt, r := connectOK(t)
 	box := withFrame(t, tt, r, 200, 100)
@@ -1082,25 +1120,24 @@ func TestCtrlCByPreset(t *testing.T) {
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
 	ctrlC(tt)
-	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffeb, true}, {0x63, true}, {0x63, false}, {0xffeb, false}})
+	checkKeys(t, waitKeys(t, tt, r, 4), []keyCall{{0xffe3, true}, {0x63, true}, {0x63, false}, {0xffe3, false}})
 
-	if err := tt.Click("Ctrl→⌘"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasExactText("Mac 键位") {
-		t.Fatalf("按钮应显示 PC 预设，文字：%q", tt.Texts())
+	clickPreset(t, tt, "Mac 键位")
+	if !tt.HasExactText("Ctrl→⌘") {
+		t.Fatalf("按钮应显示 Ctrl→⌘，文字：%q", tt.Texts())
 	}
 	if !tt.Focused("远程画面") {
 		t.Fatal("切换预设后焦点应回到画面")
 	}
 	ctrlC(tt)
 	got := waitKeys(t, tt, r, 8)
-	checkKeys(t, got[4:], []keyCall{{0xffe3, true}, {0x63, true}, {0x63, false}, {0xffe3, false}})
+	checkKeys(t, got[4:], []keyCall{{0xffeb, true}, {0x63, true}, {0x63, false}, {0xffeb, false}})
 }
 
 func TestAltLeftIsMeta(t *testing.T) {
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
+	clickPreset(t, tt, "Mac 键位")
 	tt.CodeDown(ui.Alt, ui.CodeAltLeft)
 	tt.CodeUp(0, ui.CodeAltLeft)
 	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe7, true}, {0xffe7, false}})
@@ -1154,12 +1191,10 @@ func TestPresetSwitchReleasesHeldModifier(t *testing.T) {
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
 	tt.CodeDown(ui.Ctrl, ui.CodeControlLeft)
-	if err := tt.Click("Ctrl→⌘"); err != nil {
-		t.Fatal(err)
-	}
-	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffeb, true}, {0xffeb, false}})
+	clickPreset(t, tt, "Mac 键位")
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe3, true}, {0xffe3, false}})
 	tt.CodeUp(0, ui.CodeControlLeft)
-	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffeb, true}, {0xffeb, false}})
+	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe3, true}, {0xffe3, false}})
 }
 
 func TestKeyBeforeFirstFrameIgnored(t *testing.T) {
@@ -1445,9 +1480,9 @@ func (h *hookFake) install(t *testing.T, foreground bool) {
 	t.Cleanup(func() { installSystemKeys, ourWindowForeground = oldInstall, oldFg })
 }
 
-func enableSystemKeys(t *testing.T, tt *ui.Tester) {
+func toggleSystemKeys(t *testing.T, tt *ui.Tester) {
 	t.Helper()
-	if err := tt.Click("系统键"); err != nil {
+	if err := tt.Click("输入"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.ChooseMenuItem("转发 Win、Alt+Tab 等"); err != nil {
@@ -1460,24 +1495,20 @@ func TestSystemKeysForwardWinAndRelease(t *testing.T) {
 	h.install(t, true)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	if h.onKey != nil {
-		t.Fatal("开关默认关闭，不应安装钩子")
-	}
-	enableSystemKeys(t, tt)
 	if h.onKey == nil {
-		t.Fatal("打开开关应安装钩子")
+		t.Fatal("进入会话应安装钩子")
 	}
 	if u, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok || u != 0xE3 {
 		t.Fatalf("Win 按下应被吞：%#x %v", u, ok)
 	}
-	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe3, true}})
+	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe7, true}})
 	if _, ok := h.onKey(winhook.Event{VK: 0x5B}); !ok {
 		t.Fatal("Win 抬起应被吞")
 	}
-	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe3, true}, {0xffe3, false}})
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe7, true}, {0xffe7, false}})
 	// 表已清空，失焦不再补发。
 	tt.SetFocused(false)
-	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe3, true}, {0xffe3, false}})
+	checkKeys(t, settleKeys(tt, r), []keyCall{{0xffe7, true}, {0xffe7, false}})
 }
 
 func TestSystemKeysShiftCombo(t *testing.T) {
@@ -1485,13 +1516,12 @@ func TestSystemKeysShiftCombo(t *testing.T) {
 	h.install(t, true)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
 	tt.CodeDown(ui.Shift, ui.CodeShiftLeft)
 	// Win 键走钩子路径，Shift 已按下时 Win 本身不变；再用 hookKey 验证字符键。
 	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
 		t.Fatal("Win 按下应被吞")
 	}
-	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe1, true}, {0xffe3, true}})
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe1, true}, {0xffe7, true}})
 }
 
 func TestSystemKeysBlurReleasesHeld(t *testing.T) {
@@ -1499,7 +1529,6 @@ func TestSystemKeysBlurReleasesHeld(t *testing.T) {
 	h.install(t, true)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
 	h.onKey(winhook.Event{VK: 0x09, Down: true, Alt: true})
 	tt.SetFocused(false)
 	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xff09, true}, {0xff09, false}})
@@ -1510,8 +1539,7 @@ func TestSystemKeysOffPassesThrough(t *testing.T) {
 	h.install(t, true)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
-	enableSystemKeys(t, tt) // 再点一次关闭
+	toggleSystemKeys(t, tt)
 	if h.uninstalls != 1 {
 		t.Fatalf("关闭应卸载钩子，卸载 %d 次", h.uninstalls)
 	}
@@ -1528,7 +1556,6 @@ func TestSystemKeysNotFocused(t *testing.T) {
 	h.install(t, true)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
 	if err := tt.Focus("断开"); err != nil {
 		t.Fatal(err)
 	}
@@ -1545,7 +1572,6 @@ func TestSystemKeysWindowInactive(t *testing.T) {
 	h.install(t, true)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
 	tt.SetWindowActive(false)
 	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); ok {
 		t.Fatal("窗口不激活时不应吞")
@@ -1560,7 +1586,6 @@ func TestSystemKeysNotForeground(t *testing.T) {
 	h.install(t, false)
 	tt, r := connectOK(t)
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
 	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); ok {
 		t.Fatal("本窗口不在前台时不应吞")
 	}
@@ -1576,7 +1601,8 @@ func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
 		return r
 	}
 	connect()
-	enableSystemKeys(t, tt)
+	clickPreset(t, tt, "Mac 键位")
+	toggleSystemKeys(t, tt)
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
 	}
@@ -1584,11 +1610,9 @@ func TestSystemKeysPersistAcrossReconnect(t *testing.T) {
 	if _, ok := h.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
 		t.Fatal("重连后应继续吞")
 	}
-	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe3, true}})
-	if err := tt.Click("系统键"); err != nil {
-		t.Fatal(err)
-	}
-	if !menuChecked(t, tt)["转发 Win、Alt+Tab 等"] {
+	checkKeys(t, waitKeys(t, tt, r, 1), []keyCall{{0xffe7, true}})
+	clickPreset(t, tt, "Mac 键位")
+	if h.installs != 2 || !keysChecked(t, tt) {
 		t.Fatal("重连后开关应保持打开")
 	}
 }
@@ -2275,7 +2299,10 @@ func TestProfileScaleUsedOnConnect(t *testing.T) {
 }
 
 func TestStatsTogglesSaved(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
 	st := newFakeStore(devProfile())
+	st.data.Settings.ReverseScroll = true
 	tt, dialed, reply := setupWith(t, st)
 	connectCard(t, tt, dialed, reply, "mac.local")
 	if err := tt.Click("状态"); err != nil {
@@ -2285,7 +2312,7 @@ func TestStatsTogglesSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := untilSaved(t, tt, st, "保存偏好", func(d profiles.Data) bool { return !d.Settings.ShowLatency })
-	if !d.Settings.ShowFPS || !d.Settings.ShowSpeed || d.Settings.SystemKeys {
+	if !d.Settings.ShowFPS || !d.Settings.ShowSpeed || !d.Settings.SystemKeys || !d.Settings.ReverseScroll {
 		t.Fatalf("偏好 %+v", d.Settings)
 	}
 }
@@ -2311,7 +2338,9 @@ func TestSystemKeysToggleSavedAndRestored(t *testing.T) {
 		return tt, r
 	}()
 	withFrame(t, tt, r, 200, 100)
-	enableSystemKeys(t, tt)
+	clickPreset(t, tt, "Mac 键位")
+	savedKeys(t, tt, st, false)
+	toggleSystemKeys(t, tt)
 	d := untilSaved(t, tt, st, "保存系统键", func(d profiles.Data) bool { return d.Settings.SystemKeys })
 	if !d.Settings.ShowFPS {
 		t.Fatalf("偏好 %+v", d.Settings)
@@ -2333,10 +2362,11 @@ func TestSystemKeysToggleSavedAndRestored(t *testing.T) {
 		t.Fatalf("进入会话后应安装钩子，实际 %d 次", h2.installs)
 	}
 	withFrame(t, tt2, r2, 200, 100)
+	clickPreset(t, tt2, "Mac 键位")
 	if _, ok := h2.onKey(winhook.Event{VK: 0x5B, Down: true}); !ok {
 		t.Fatal("恢复的偏好应让钩子生效")
 	}
-	if err := tt2.Click("系统键"); err != nil {
+	if err := tt2.Click("输入"); err != nil {
 		t.Fatal(err)
 	}
 	if !menuChecked(t, tt2)["转发 Win、Alt+Tab 等"] {
@@ -2486,13 +2516,13 @@ func TestDurationMemoryToggles(t *testing.T) {
 }
 
 // presetKeysSetup 连接并返回测试器和存储，用于预设与系统键联动的测试。
-func presetKeysSetup(t *testing.T) (*ui.Tester, *fakeStore) {
+func presetKeysSetup(t *testing.T) (*ui.Tester, *fakeStore, *fakeRemote) {
 	t.Helper()
 	st := newFakeStore(devProfile())
 	tt, dialed, reply := setupWith(t, st)
 	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 	withFrame(t, tt, r, 200, 100)
-	return tt, st
+	return tt, st, r
 }
 
 func clickPreset(t *testing.T, tt *ui.Tester, label string) {
@@ -2502,10 +2532,10 @@ func clickPreset(t *testing.T, tt *ui.Tester, label string) {
 	}
 }
 
-// keysChecked 打开"系统键"菜单读取勾选状态，再按 Escape 收起菜单。
+// keysChecked 打开“输入”菜单读取系统键转发的勾选状态，再按 Escape 收起菜单。
 func keysChecked(t *testing.T, tt *ui.Tester) bool {
 	t.Helper()
-	if err := tt.Click("系统键"); err != nil {
+	if err := tt.Click("输入"); err != nil {
 		t.Fatal(err)
 	}
 	on := menuChecked(t, tt)["转发 Win、Alt+Tab 等"]
@@ -2518,17 +2548,39 @@ func savedKeys(t *testing.T, tt *ui.Tester, st *fakeStore, want bool) {
 	untilSaved(t, tt, st, "保存系统键", func(d profiles.Data) bool { return d.Settings.SystemKeys == want })
 }
 
-func TestPresetMacKeysAutoOnAndRestoreOff(t *testing.T) {
+func TestDefaultMacKeyboardEnablesSystemKeys(t *testing.T) {
 	var h hookFake
 	h.install(t, true)
-	tt, st := presetKeysSetup(t)
-	clickPreset(t, tt, "Ctrl→⌘")
-	if h.installs != 1 || !keysChecked(t, tt) {
-		t.Fatalf("切到 Mac 键位应开启系统键，安装 %d 次", h.installs)
+	tt, st, r := presetKeysSetup(t)
+	if !tt.HasExactText("Mac 键位") || h.installs != 1 {
+		t.Fatalf("新会话应显示 Mac 键位并开启系统键，安装 %d 次", h.installs)
+	}
+	tt.CodeDown(ui.Ctrl, ui.CodeControlLeft)
+	tt.CodeUp(0, ui.CodeControlLeft)
+	checkKeys(t, waitKeys(t, tt, r, 2), []keyCall{{0xffe3, true}, {0xffe3, false}})
+	if !keysChecked(t, tt) {
+		t.Fatal("新会话的系统键应勾选")
 	}
 	savedKeys(t, tt, st, true)
 	clickPreset(t, tt, "Mac 键位")
 	if h.uninstalls != 1 || keysChecked(t, tt) {
+		t.Fatalf("切到 Ctrl→⌘ 应恢复系统键关闭，卸载 %d 次", h.uninstalls)
+	}
+	savedKeys(t, tt, st, false)
+}
+
+func TestPresetMacKeysAutoOnAndRestoreOff(t *testing.T) {
+	var h hookFake
+	h.install(t, true)
+	tt, st, _ := presetKeysSetup(t)
+	clickPreset(t, tt, "Mac 键位")
+	clickPreset(t, tt, "Ctrl→⌘")
+	if h.installs != 2 || !keysChecked(t, tt) {
+		t.Fatalf("切到 Mac 键位应开启系统键，安装 %d 次", h.installs)
+	}
+	savedKeys(t, tt, st, true)
+	clickPreset(t, tt, "Mac 键位")
+	if h.uninstalls != 2 || keysChecked(t, tt) {
 		t.Fatalf("切回应关闭系统键，卸载 %d 次", h.uninstalls)
 	}
 	savedKeys(t, tt, st, false)
@@ -2537,11 +2589,12 @@ func TestPresetMacKeysAutoOnAndRestoreOff(t *testing.T) {
 func TestPresetMacKeysStayOnWhenWasOn(t *testing.T) {
 	var h hookFake
 	h.install(t, true)
-	tt, _ := presetKeysSetup(t)
-	enableSystemKeys(t, tt)
+	tt, _, _ := presetKeysSetup(t)
+	clickPreset(t, tt, "Mac 键位")
+	toggleSystemKeys(t, tt)
 	clickPreset(t, tt, "Ctrl→⌘")
 	clickPreset(t, tt, "Mac 键位")
-	if h.uninstalls != 0 || !keysChecked(t, tt) {
+	if h.uninstalls != 1 || !keysChecked(t, tt) {
 		t.Fatalf("原本开启应保持开启，卸载 %d 次", h.uninstalls)
 	}
 }
@@ -2549,9 +2602,8 @@ func TestPresetMacKeysStayOnWhenWasOn(t *testing.T) {
 func TestPresetMacKeysManualOffKept(t *testing.T) {
 	var h hookFake
 	h.install(t, true)
-	tt, _ := presetKeysSetup(t)
-	clickPreset(t, tt, "Ctrl→⌘")
-	enableSystemKeys(t, tt) // 手动关闭
+	tt, _, _ := presetKeysSetup(t)
+	toggleSystemKeys(t, tt) // 手动关闭
 	clickPreset(t, tt, "Mac 键位")
 	if keysChecked(t, tt) {
 		t.Fatal("手动关闭后切回应保持关闭")
@@ -2561,10 +2613,9 @@ func TestPresetMacKeysManualOffKept(t *testing.T) {
 func TestPresetMacKeysManualOnKept(t *testing.T) {
 	var h hookFake
 	h.install(t, true)
-	tt, _ := presetKeysSetup(t)
-	clickPreset(t, tt, "Ctrl→⌘")
-	enableSystemKeys(t, tt) // 关
-	enableSystemKeys(t, tt) // 开
+	tt, _, _ := presetKeysSetup(t)
+	toggleSystemKeys(t, tt) // 关
+	toggleSystemKeys(t, tt) // 开
 	clickPreset(t, tt, "Mac 键位")
 	if !keysChecked(t, tt) {
 		t.Fatal("手动打开后切回应保持开启")
@@ -2577,10 +2628,9 @@ func TestPresetMacKeysInstallFails(t *testing.T) {
 		return nil, errors.New("失败")
 	}
 	t.Cleanup(func() { installSystemKeys = old })
-	tt, _ := presetKeysSetup(t)
-	clickPreset(t, tt, "Ctrl→⌘")
+	tt, _, _ := presetKeysSetup(t)
 	if !tt.HasExactText("Mac 键位") {
-		t.Fatalf("预设仍应切换：%q", tt.Texts())
+		t.Fatalf("安装失败不应改变默认键位：%q", tt.Texts())
 	}
 	if keysChecked(t, tt) {
 		t.Fatal("安装失败时开关应保持关闭")

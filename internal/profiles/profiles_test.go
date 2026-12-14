@@ -31,10 +31,17 @@ func TestRoundTrip(t *testing.T) {
 				LastUsed: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 			{ID: "b", Host: "10.0.0.1"},
 		},
-		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, ShowDuration: false, ShowMemory: true, SystemKeys: true, ShowDebug: true},
+		Settings: Settings{ShowFPS: false, ShowLatency: true, ShowSpeed: false, ShowDuration: false, ShowMemory: true, SystemKeys: true, ShowDebug: true, ReverseScroll: true},
 	}
 	if err := Save(path, in); err != nil {
 		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(content, []byte(`"reverseScroll"`)) {
+		t.Fatal("JSON 应包含 reverseScroll 字段")
 	}
 	out, err := Load(path)
 	if err != nil {
