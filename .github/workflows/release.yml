@@ -86,7 +86,7 @@ jobs:
           go tool mygo build -platform windows/amd64 -skip-installer -version "$TAG" -o dist
           dir=dist/windows-amd64
           cp LICENSE "$dir/LICENSE.txt"
-          cp README.md "$dir/README.md"
+          cp README.md README.zh-CN.md README.zh-TW.md "$dir/"
           zipname="ARD-Viewer-${TAG}-windows-amd64.zip"
           (cd "$dir" && zip -r "../../${zipname}" .)
           sha256sum "$zipname" > "${zipname}.sha256"

@@ -15,6 +15,9 @@ var (
 	appVersion   = func() string { return mygo.App.Version() }
 )
 
+// repoURL 是项目仓库地址，显示在设置对话框里。
+const repoURL = "https://github.com/Rehtt/ard-view"
+
 // settingsLanguages 是语言选项，按自称显示；"" 表示跟随系统。
 var settingsLanguages = []string{"en", "zh-Hans", "zh-Hant"}
 
@@ -45,6 +48,7 @@ func settingsDialog(panel ui.Element, onClose func()) {
 		}
 		return locales.SettingsVersionDev()
 	})
+	ui.Link(repoURL, repoURL)
 	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 		ui.PrimaryButton(locales.Close).OnClick(onClose)
 	})

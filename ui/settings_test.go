@@ -26,7 +26,7 @@ func TestSettingsDialogShowsVersionAndLanguages(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"版本 1.2.3", "跟随系统", "English", "简体中文", "繁體中文", "关闭"} {
+	for _, want := range []string{"版本 1.2.3", "跟随系统", "English", "简体中文", "繁體中文", "关闭", repoURL} {
 		if !tt.HasText(want) {
 			t.Errorf("设置对话框缺少 %q，实际：%q", want, tt.Texts())
 		}

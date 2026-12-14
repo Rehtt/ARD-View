@@ -1,147 +1,149 @@
 # ARD Viewer
 
-ARD Viewer 是运行在 Windows 上的 Apple 屏幕共享客户端。它连接已开启"屏幕共享"的 Mac，用 Mac 账户登录后显示远程桌面，并支持键盘、鼠标和文本、图片剪贴板。
+English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
-项目使用 Go 编写，界面基于 [mygo](https://github.com/egoist/mygo) 原生 UI，不依赖 WebView，也不需要 cgo。
+ARD Viewer is an Apple Screen Sharing client for Windows. It connects to a Mac with Screen Sharing turned on, signs in with a Mac account, shows the remote desktop, and supports keyboard, mouse, and text and image clipboard.
 
-> 状态：早期版本。协议实现来自社区逆向资料，不是 Apple 官方规范。目前只在 Apple Silicon（M3）、macOS 27 的 Mac 上实测过，其他机型和系统版本未验证。
+It is written in Go. The UI is built on [mygo](https://github.com/egoist/mygo) native UI, with no WebView and no cgo.
 
-## 功能
+> Status: early release. The protocol implementation is based on community reverse-engineering notes and is not an official Apple specification. It has only been tested on an Apple Silicon (M3) Mac running macOS 27. Other models and system versions are unverified.
 
-连接时在"画质"中选择以下三种方式之一：
+## Features
 
-- **无损**（默认）：标准模式，走 TCP 5900，画面用 zlib 无损编码。
-- **Adaptive**：标准模式，画面用 Apple 的 0x3f3 有损瓦片编码，带宽更低。
-- **高性能**（实验性）：Mac 通过 UDP/SRTP 推送 H.264 视频和 AAC-ELD 音频。
-  - 视频默认用 D3D11VA 硬解，硬解不可用时回落到软解。
-  - 有声音，用 waveOut 播放。
-  - 远程分辨率可以跟随窗口大小，也可以固定。
-  - 需要 FFmpeg DLL，Release 压缩包已附带。
+When connecting, pick one of the following three modes under "Quality":
 
-标准模式的功能：
+- **Lossless** (default): standard mode over TCP 5900, with lossless zlib encoding of the screen.
+- **Adaptive**: standard mode, with Apple's lossy 0x3f3 tile encoding for lower bandwidth.
+- **High performance** (experimental): the Mac pushes H.264 video and AAC-ELD audio over UDP/SRTP.
+  - Video uses D3D11VA hardware decoding by default and falls back to software decoding when hardware decoding is unavailable.
+  - Audio is supported and played through waveOut.
+  - The remote resolution can follow the window size or be fixed.
+  - Requires the FFmpeg DLLs, which are already included in the Release archive.
 
-- 远程画面显示，键盘、鼠标、滚轮输入。
-- 文本和图片剪贴板双向同步（Mac 的 PNG/TIFF 统一转 PNG，本地 PNG/位图以 PNG 发给 Mac；文本超过 1 MB、图片超过 15 MB 或整条剪贴板超过 16 MB 时忽略；不同步文件引用）。可在"输入 > 剪贴板"里分别关闭本机→Mac、Mac→本机。
-- 缩放：100%、75%、50% 或适应窗口。缩小时由 Mac 先缩小再编码，节省带宽。
-- 多显示器：在"显示器"菜单中切换要看的屏幕，或显示全部显示器。
+Standard mode features:
 
-两种模式都支持：
+- Remote screen display, with keyboard, mouse, and scroll wheel input.
+- Two-way text and image clipboard sync (PNG/TIFF from the Mac is converted to PNG; local PNG/bitmap is sent to the Mac as PNG; text over 1 MB, images over 15 MB, or a whole clipboard over 16 MB is ignored; file references are not synced). Under "Input > Clipboard" you can turn off This PC → Mac and Mac → This PC separately.
+- Scale: 100%, 75%, 50%, or fit window. When scaled down, the Mac shrinks the image before encoding to save bandwidth.
+- Multiple displays: switch the screen to view in the "Display" menu, or show all displays.
 
-- 修饰键预设：可在 PC 键位和 Mac 键位之间切换。输入设置和键位预设会保存。
-- 系统键转发：可选把 Win、Alt+Tab、Alt+Esc、Ctrl+Esc、Alt+Space 发给 Mac。这一功能用低级键盘钩子实现，默认关闭。Ctrl+Alt+Del 无法拦截。
-- 状态栏：可显示帧率、延迟、网速、时长和内存。
-- 设备管理：保存设备列表，支持搜索。勾选"保存密码"后，密码存入 Windows 凭据管理器，不写入配置文件。每台设备单独记住画质、缩放和高性能分辨率。
-- 多语言：界面支持英语、简体中文、繁体中文，可在主界面“设置”中切换，默认跟随系统。
+Both modes support:
 
-## 使用前提
+- Modifier key presets: switch between PC keys and Mac keys. Input settings and key presets are saved.
+- System key forwarding: optionally send Win, Alt+Tab, Alt+Esc, Ctrl+Esc, and Alt+Space to the Mac. This uses a low-level keyboard hook and is off by default. Ctrl+Alt+Del cannot be intercepted.
+- Status bar: can show frame rate, latency, network speed, duration, and memory.
+- Device management: keeps a device list with search. When "Save password" is checked, the password is stored in Windows Credential Manager and not written to the configuration file. Quality, scale, and high-performance resolution are remembered per device.
+- Multiple languages: the UI supports English, Simplified Chinese, and Traditional Chinese. Switch in "Settings" on the main screen; the default follows the system.
 
-- Windows，amd64。
-- 在 Mac 的"系统设置 → 通用 → 共享"中开启"屏幕共享"或"远程管理"。
-- 在"远程管理"的访问列表中加入要登录的账户，并至少授予"观察"和"控制"权限。密码错误和账户没有权限时，Mac 返回的结果相同，登录失败时请两者都检查。
-- 网络：标准模式需要能访问 Mac 的 TCP 5900。高性能模式还要求 Windows 防火墙放行入站 UDP 5900–5901。经虚拟组网连接时，主机地址要填 Mac 在虚拟网里的地址。
-- 安全：建议经 VPN 或 Tailscale 等虚拟组网访问，**不要把 5900 端口直接暴露到公网**。
+## Requirements
 
-## 下载与运行
+- Windows, amd64.
+- On the Mac, turn on "Screen Sharing" or "Remote Management" under "System Settings → General → Sharing".
+- Add the account you want to sign in with to the access list of "Remote Management", and grant at least the "Observe" and "Control" permissions. The Mac returns the same result for a wrong password and for an account without permission, so check both when sign-in fails.
+- Network: standard mode needs to reach TCP 5900 on the Mac. High performance mode also needs the Windows firewall to allow inbound UDP 5900–5901. When connecting over a virtual network, enter the Mac's address on that virtual network as the host address.
+- Security: access the Mac through a VPN or a virtual network such as Tailscale, and **do not expose port 5900 directly to the public internet**.
 
-从 [Releases](https://github.com/Rehtt/ard-view/releases) 下载 `ARD-Viewer-<版本>-windows-amd64.zip`，解压后运行 `ARD Viewer.exe`。压缩包已包含高性能模式需要的 FFmpeg DLL 和许可证文本。
+## Download and run
 
-自行从源码构建时，标准模式只需要 `ard.exe` 一个文件。要使用高性能模式，还需要把以下 FFmpeg 共享库放到 exe 所在目录：
+Download `ARD-Viewer-<version>-windows-amd64.zip` from [Releases](https://github.com/Rehtt/ard-view/releases), extract it, and run `ARD Viewer.exe`. The archive already includes the FFmpeg DLLs needed for high performance mode and the license texts.
+
+When building from source, standard mode needs only the single file `ard.exe`. To use high performance mode, also put the following FFmpeg shared libraries in the same directory as the exe:
 
 - `avutil-60.dll`
 - `swresample-6.dll`
 - `swscale-9.dll`
 - `avcodec-62.dll`
 
-可以使用本仓库的自编译脚本生成（见下文），也可以使用 BtbN 发布的 FFmpeg 8.1 `lgpl-shared` 构建。
+You can produce them with this repository's self-build script (see below), or use the FFmpeg 8.1 `lgpl-shared` build published by BtbN.
 
-## 从源码构建
+## Build from source
 
-需要 Go 1.27.3 或更高版本。mygo 的命令行工具已在 `go.mod` 中用 `tool` 指令声明，通过 `go tool mygo` 调用，不需要单独安装。`make lint` 还需要安装 [golangci-lint](https://golangci-lint.run/)。
+Requires Go 1.27.3 or later. The mygo command-line tool is declared with the `tool` directive in `go.mod` and is run through `go tool mygo`, so it needs no separate installation. `make lint` also needs [golangci-lint](https://golangci-lint.run/) installed.
 
 ```sh
 git clone https://github.com/Rehtt/ard-view.git
 cd ard-view
 
-make test            # 运行全部测试，不打开窗口
-make lint            # go vet 和 golangci-lint
-make build-windows   # 生成 build/ard.exe（禁用 cgo，窗口子系统）
-make package         # 用 mygo build 打包到 build/package/windows-amd64/
+make test            # run all tests, without opening a window
+make lint            # go vet and golangci-lint
+make build-windows   # produce build/ard.exe (cgo disabled, GUI subsystem)
+make package         # package with mygo build into build/package/windows-amd64/
 ```
 
-可以在 WSL 或 Linux 上交叉编译 Windows 版本，不需要 Windows 开发环境。`make package` 会把 `resources/windows-amd64/` 中的文件复制到 exe 旁边。把 `build/ffmpeg-dist/` 的内容复制到这个目录后再打包，得到的结果与 Release 相同。
+You can cross-compile the Windows build on WSL or Linux without a Windows development environment. `make package` copies the files in `resources/windows-amd64/` next to the exe. Copy the contents of `build/ffmpeg-dist/` into that directory before packaging to get the same result as a Release.
 
-### 自编译 FFmpeg（可选）
+### Build FFmpeg yourself (optional)
 
-`make ffmpeg` 使用 mingw-w64 交叉编译精简版 FFmpeg 8.1.4，只包含 H.264、HEVC、AAC 解码以及 D3D11VA/DXVA2 硬解，许可证为 LGPL 2.1+。
+`make ffmpeg` cross-compiles a trimmed FFmpeg 8.1.4 with mingw-w64. It includes only H.264, HEVC, and AAC decoding and D3D11VA/DXVA2 hardware decoding, and is licensed under LGPL 2.1+.
 
 ```sh
-sudo pacman -S --needed gcc mingw-w64-gcc nasm make diffutils   # Arch 示例
+sudo pacman -S --needed gcc mingw-w64-gcc nasm make diffutils   # Arch example
 mkdir -p build/ffmpeg-dl
 curl -fL -o build/ffmpeg-dl/ffmpeg-8.1.4.tar.xz https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
 make ffmpeg
 ```
 
-脚本会校验 tarball 的 SHA-256，编译后把 DLL 和许可证文件放到 `build/ffmpeg-dist/`。
+The script verifies the SHA-256 of the tarball and, after the build, puts the DLLs and license files in `build/ffmpeg-dist/`.
 
-### 发布
+### Release
 
-推送 `v` 开头的注释 tag 会触发 `.github/workflows/release.yml`：编译 FFmpeg DLL，运行测试，用 `mygo build` 打包 Windows 版本，并创建 GitHub Release。Release 标题取 tag 消息的第一行，正文取其余部分。带 `-` 的版本号（如 `v0.2.0-beta.1`）会标记为预发布。
+Pushing an annotated tag that starts with `v` triggers `.github/workflows/release.yml`. It builds the FFmpeg DLLs, runs the tests, packages the Windows build with `mygo build`, and creates a GitHub Release. The Release title is the first line of the tag message and the body is the rest. A version with `-` (such as `v0.2.0-beta.1`) is marked as a pre-release.
 
 ```sh
-git tag -a v0.1.0 -F release-notes.md   # 第一行是标题，空一行后是正文
+git tag -a v0.1.0 -F release-notes.md   # first line is the title, then a blank line, then the body
 git push origin v0.1.0
 ```
 
-轻量 tag（`git tag v0.1.0`）没有消息，workflow 会直接失败。
+A lightweight tag (`git tag v0.1.0`) has no message, and the workflow fails right away.
 
-## 目录结构
+## Directory layout
 
 ```
-cmd/ard/          应用入口
-ui/               mygo 视图和无窗口测试
-internal/         协议与会话实现（不依赖 mygo）
-  remote/         建立 TCP 连接并完成认证
-  rfb/            RFB 版本握手和消息读写
-  auth/           Apple 认证（类型 33、36 的 SRP-6a 和 RSA1 封装）
-  record/         AES-128-CBC 记录层
-  session/        会话流程
-  mvs/            Adaptive（0x3f3）瓦片解码
-  hpmedia/        高性能模式：offer/应答、SRTP、H.264 解包
-  hpstream/       高性能模式：UDP 收发
-  frames/         读 goroutine 与 UI 线程之间交接画面帧
-  audioout/       音频输出
-  input/          键位映射与坐标换算
-  profiles/       设备配置持久化
-  winhook/        Windows 低级键盘钩子
-  tcpinfo/        读取 TCP 延迟
-decode/           通过 FFmpeg 解码 H.264 与 AAC
-tools/            独立命令行工具
-  ardprobe/       协议探测：列出认证类型、登录、保存首帧
-  ffmpeg/         FFmpeg 自编译脚本
-  h264png/        离线把 H.264 码流的指定帧解成 PNG
-  aacstat/        离线统计音频 dump 的解码结果
-  genicon/        生成应用图标
-resources/        随应用打包的资源
-PROJECT.md        技术选型、架构和阶段计划
+cmd/ard/          application entry point
+ui/               mygo views and windowless tests
+internal/         protocol and session implementation (does not depend on mygo)
+  remote/         set up the TCP connection and finish authentication
+  rfb/            RFB version handshake and message read/write
+  auth/           Apple authentication (SRP-6a and RSA1 wrapping for types 33 and 36)
+  record/         AES-128-CBC record layer
+  session/        session flow
+  mvs/            Adaptive (0x3f3) tile decoding
+  hpmedia/        high performance mode: offer/answer, SRTP, H.264 depacketizing
+  hpstream/       high performance mode: UDP send and receive
+  frames/         hands frames over between the read goroutine and the UI thread
+  audioout/       audio output
+  input/          key mapping and coordinate conversion
+  profiles/       device profile persistence
+  winhook/        Windows low-level keyboard hook
+  tcpinfo/        read TCP latency
+decode/           decode H.264 and AAC through FFmpeg
+tools/            standalone command-line tools
+  ardprobe/       protocol probe: list auth types, sign in, save the first frame
+  ffmpeg/         FFmpeg self-build script
+  h264png/        decode a given frame of an H.264 stream to PNG offline
+  aacstat/        offline statistics of the decoding result of an audio dump
+  genicon/        generate the application icon
+resources/        resources packaged with the application
+PROJECT.md        technology choices, architecture, and phase plan
 ```
 
-`internal/` 不依赖 mygo。`ui/` 只负责显示和采集输入。
+`internal/` does not depend on mygo. `ui/` only handles display and input capture.
 
-## 协议资料与许可
+## Protocol references and licenses
 
-协议细节参考了以下社区资料，实现时以目标 Mac 的实测结果为准：
+The protocol details draw on the following community resources. Where they differ, the measured behavior of the target Mac wins:
 
-- [zDesk](https://github.com/andrewtheguy/zdesk)（MIT）：标准模式协议文档，并移植了部分代码。`internal/mvs/`、`internal/hpmedia/` 中的移植代码附有 `LICENSE-zdesk`。
-- [Pomona](https://github.com/dehesselle/pomona)（MIT）：标准模式协议文档。
-- [iShareScreen](https://github.com/renegadelink/isharescreen)（AGPL-3.0）：只作为协议资料参考，没有复制其代码。
+- [zDesk](https://github.com/andrewtheguy/zdesk) (MIT): standard mode protocol documentation, and some of its code was ported. The ported code in `internal/mvs/` and `internal/hpmedia/` carries `LICENSE-zdesk`.
+- [Pomona](https://github.com/dehesselle/pomona) (MIT): standard mode protocol documentation.
+- [iShareScreen](https://github.com/renegadelink/isharescreen) (AGPL-3.0): used only as a protocol reference. None of its code was copied.
 
-## 许可证
+## License
 
-本项目以 [MIT 许可证](LICENSE) 发布。
+This project is released under the [MIT License](LICENSE).
 
-第三方组件：
+Third-party components:
 
-- [mygo](https://github.com/egoist/mygo)、[pion/rtp](https://github.com/pion/rtp)、[pion/srtp](https://github.com/pion/srtp)：MIT。
-- `golang.org/x/sys`、`golang.org/x/term`：BSD-3-Clause。
-- FFmpeg：LGPL 2.1+。程序只在运行时动态加载 DLL，不静态链接。编译时关闭了 GPL、version3 和 nonfree 选项。Release 压缩包附带 `COPYING.LGPLv2.1` 和 `FFMPEG-BUILD.txt`，后者记录了源码地址、SHA-256 和 configure 参数。
-- mingw-w64 winpthreads：静态链接进 FFmpeg DLL，压缩包附带其许可证 `COPYING.MinGW-w64-runtime.txt`。
+- [mygo](https://github.com/egoist/mygo), [pion/rtp](https://github.com/pion/rtp), [pion/srtp](https://github.com/pion/srtp): MIT.
+- `golang.org/x/sys`, `golang.org/x/term`: BSD-3-Clause.
+- FFmpeg: LGPL 2.1+. The program only loads the DLLs dynamically at run time and does not link them statically. The GPL, version3, and nonfree options were turned off at build time. The Release archive includes `COPYING.LGPLv2.1` and `FFMPEG-BUILD.txt`; the latter records the source address, SHA-256, and configure arguments.
+- mingw-w64 winpthreads: statically linked into the FFmpeg DLLs. The archive includes its license `COPYING.MinGW-w64-runtime.txt`.
