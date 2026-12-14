@@ -24,9 +24,17 @@ func TestCountReader(t *testing.T) {
 	if rd.n.Load() != uint64(len(got)) || len(got) != 305 {
 		t.Fatalf("计数 %d，实际读到 %d", rd.n.Load(), len(got))
 	}
+}
+
+func TestBytesReadStandardConn(t *testing.T) {
+	rd := &countReader{}
 	c := &Conn{rd: rd}
-	if n, ok := c.BytesRead(); !ok || n != 305 {
-		t.Fatalf("BytesRead = %d, %v", n, ok)
+	if n, ok := c.BytesRead(); !ok || n != 0 {
+		t.Fatalf("初始 BytesRead = %d, %v；期望 0, true", n, ok)
+	}
+	rd.n.Add(128)
+	if n, ok := c.BytesRead(); !ok || n != 128 {
+		t.Fatalf("累计 BytesRead = %d, %v；期望 128, true", n, ok)
 	}
 }
 

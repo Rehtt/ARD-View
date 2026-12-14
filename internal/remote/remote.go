@@ -44,8 +44,14 @@ func (r *countReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// BytesRead 返回从连接累计读到的字节数（含认证阶段），单调递增。
-func (c *Conn) BytesRead() (uint64, bool) { return c.rd.n.Load(), true }
+// BytesRead 返回累计收到的字节数，单调递增。TCP 计数含认证阶段，高性能会话另计 UDP 媒体流字节。
+func (c *Conn) BytesRead() (uint64, bool) {
+	bytesRead := c.rd.n.Load()
+	if c.stream != nil {
+		bytesRead += c.stream.Stats().Bytes
+	}
+	return bytesRead, true
+}
 
 // Close 先关 TCP，再停媒体流，返回第一个错误。
 func (c *Conn) Close() error {
