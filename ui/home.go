@@ -911,7 +911,7 @@ func App(dial Dialer, store Store) func() {
 		asking := ui.NewSignal[*askForm](nil)
 		deleting := ui.NewSignal("") // 等待确认删除的设备 ID
 		errText := ui.NewSignal("")
-		connecting := ui.NewSignal(false)
+		connecting := ui.NewSignal("") // 正在连接的设备 ID，空串表示没在连接
 		current := ui.NewSignal[*activeSession](nil)
 		activeID := "" // 当前会话的设备 ID，只在主线程访问
 		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory), ui.NewSignal(settings.ShowDebug)}
@@ -1251,7 +1251,7 @@ func App(dial Dialer, store Store) func() {
 		dialProfile := func(p profiles.Profile, pw string, saveAfter bool) {
 			opts := session.Options{Adaptive: p.Adaptive && !p.HighPerformance, HighPerformance: p.HighPerformance}
 			errText.Set("")
-			connecting.Set(true)
+			connecting.Set(p.ID)
 			go func() {
 				// 高性能：拨号前先建解码器，失败就不拨号，也不退回标准模式。
 				var dec videoDecoder
@@ -1262,7 +1262,7 @@ func App(dial Dialer, store Store) func() {
 							if viewGone {
 								return
 							}
-							connecting.Set(false)
+							connecting.Set("")
 							errText.Set("连接失败：" + derr.Error())
 						})
 						return
@@ -1280,7 +1280,7 @@ func App(dial Dialer, store Store) func() {
 						}
 						return
 					}
-					connecting.Set(false)
+					connecting.Set("")
 					if err != nil {
 						if dec != nil {
 							dec.Close()
@@ -1309,7 +1309,7 @@ func App(dial Dialer, store Store) func() {
 		// connectProfile 连接设备：有保存的密码就在后台取，取不到再询问。
 		connectProfile := func(id string) {
 			p, ok := find(id)
-			if !ok || connecting.Peek() || current.Peek() != nil {
+			if !ok || connecting.Peek() != "" || current.Peek() != nil {
 				return
 			}
 			if !p.SavePassword {
@@ -1317,14 +1317,14 @@ func App(dial Dialer, store Store) func() {
 				return
 			}
 			errText.Set("")
-			connecting.Set(true)
+			connecting.Set(id)
 			go func() {
 				pw, err := store.Password(id)
 				c.Post(func() {
 					if viewGone {
 						return
 					}
-					connecting.Set(false)
+					connecting.Set("")
 					if err != nil {
 						asking.Set(newAskForm(p))
 						return
@@ -1398,10 +1398,11 @@ func App(dial Dialer, store Store) func() {
 			deleting.Set("")
 		}
 		actions := cardActions{
-			connect:   connectProfile,
-			edit:      openEdit,
-			duplicate: duplicate,
-			remove:    func(id string) { deleting.Set(id) },
+			connect:    connectProfile,
+			edit:       openEdit,
+			duplicate:  duplicate,
+			remove:     func(id string) { deleting.Set(id) },
+			connecting: func(id string) bool { return connecting.Get() == id },
 		}
 
 		ui.Show(func() bool { return current.Get() != nil }, func() {
@@ -1474,9 +1475,6 @@ func App(dial Dialer, store Store) func() {
 				if loadErr != nil {
 					ui.Text("读取配置失败：" + loadErr.Error()).Style(s.TextColor(s.Palette.Danger))
 				}
-				ui.Show(func() bool { return connecting.Get() }, func() {
-					ui.Text("连接中…")
-				})
 				ui.Show(func() bool { return errText.Get() != "" }, func() {
 					ui.Text(errText).Style(s.TextColor(s.Palette.Danger))
 				})

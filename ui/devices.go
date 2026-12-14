@@ -19,6 +19,7 @@ var cardGradient = ui.LinearGradient{Angle: 135, Oklab: true, Stops: []ui.Gradie
 // cardActions 是卡片和它的右键菜单触发的操作，参数是设备 ID。
 type cardActions struct {
 	connect, edit, duplicate, remove func(id string)
+	connecting                       func(id string) bool // 该设备是否正在连接
 }
 
 // matchProfile 判断 p 的 Title、Host、User 是否包含 q（q 已转小写）。
@@ -47,9 +48,15 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		m.Item("复制").OnClick(func() { act.duplicate(p.ID) })
 		m.Item("删除…").OnClick(func() { act.remove(p.ID) })
 	})
-	ui.Text("Mac").Style(
-		s.FontSize(11), s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(2, 6), s.Radius(4), s.AlignSelf(s.Start),
-	)
+	ui.Row().Style(s.Align(s.Center)).Children(func() {
+		ui.Text("Mac").Style(
+			s.FontSize(11), s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(2, 6), s.Radius(4),
+		)
+		ui.Spacer()
+		ui.Show(func() bool { return act.connecting(p.ID) }, func() {
+			ui.Spinner().Label("连接中").Style(s.TextColor(s.RGB(255, 255, 255)))
+		})
+	})
 	ui.Column().Children(func() {
 		ui.Text(p.Title()).Style(s.FontWeight(s.Bold), s.NoWrap(true), s.Ellipsis("…"))
 		ui.Text(secondLine).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"))

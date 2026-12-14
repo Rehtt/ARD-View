@@ -598,7 +598,7 @@ func TestDialError(t *testing.T) {
 			t.Fatalf("页面文字含密码：%q", s)
 		}
 	}
-	if tt.HasExactText("连接中…") {
+	if _, ok := tt.Find("连接中"); ok {
 		t.Fatal("失败后不应再显示连接中")
 	}
 }
@@ -607,11 +607,14 @@ func TestConnectingShown(t *testing.T) {
 	tt, dialed, reply := setup(t)
 	doubleClick(t, tt, "mac.local")
 	waitDial(t, tt, dialed)
-	if !tt.HasExactText("连接中…") {
-		t.Fatalf("拨号期间应显示连接中，实际：%q", tt.Texts())
+	if _, ok := tt.Find("连接中"); !ok {
+		t.Fatal("拨号期间应显示旋转指示")
 	}
 	reply <- func() (Remote, error) { return nil, errors.New("x") }
 	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：x") })
+	if _, ok := tt.Find("连接中"); ok {
+		t.Fatal("失败后不应再显示旋转指示")
+	}
 }
 
 func TestReadErrorReturnsToDeviceList(t *testing.T) {
