@@ -36,7 +36,13 @@ func run() (err error) {
 	snapshot := flag.String("snapshot", "", "登录后把第一帧画面保存为该 PNG 文件（需要 -user）")
 	pasteboard := flag.Duration("pasteboard", 0, "登录后监听 Mac 剪贴板的时长（需要 -user，与 -snapshot、-hp、-adaptive、-click 互斥）")
 	pasteboardDump := flag.String("pasteboard-dump", "", "把剪贴板 flavor 数据写入指定目录（需要 -pasteboard）。内容可能含隐私，建议放在 build/ 下，不要提交")
-	pasteboardSend := flag.String("pasteboard-send", "", "连接后把指定 PNG 文件发送到 Mac 剪贴板（需要 -pasteboard）")
+	pasteboardSend := flag.String("pasteboard-send", "", "连接后把指定 PNG 文件发送到 Mac 剪贴板（需要 -pasteboard，与 -pasteboard-send-fileurl 互斥）")
+	pasteboardSendFileURL := flag.Bool("pasteboard-send-fileurl", false, "连接后把单个固定 file URL 发送到 Mac 剪贴板，用于验证 Finder Cmd+V（需要 -pasteboard 和 -user，与 -pasteboard-send 互斥）")
+	filecopyProbe := flag.Bool("filecopy-probe", false, "正常登录后验证 0x22 文件传输（只测固定临时文件，需要 -user，与其他 -filecopy-* 及 -snapshot、-pasteboard、-hp、-adaptive、-click 互斥）")
+	filecopyReadOnly := flag.Bool("filecopy-read-only", false, "正常登录后只读测试 0x22：读取固定临时文件并打印大小、哈希和内容摘要（需要 -user，与其他 -filecopy-* 及 -snapshot、-pasteboard、-hp、-adaptive、-click 互斥）")
+	filecopyOverwrite := flag.Bool("filecopy-overwrite", false, "正常登录后连续两次上传同名固定临时文件，验证 0x22 防覆盖命名并回读校验（需要 -user，与其他 -filecopy-* 及 -snapshot、-pasteboard、-hp、-adaptive、-click 互斥）")
+	filecopyMkdir := flag.Bool("filecopy-mkdir", false, "正常登录后验证 0x22 能否创建固定临时目录并上传回读 child.txt（需要 -user，与其他 -filecopy-* 及 -snapshot、-pasteboard、-hp、-adaptive、-click 互斥）")
+	filecopyTimeout := flag.Duration("filecopy-timeout", 10*time.Second, "-filecopy-probe/-filecopy-read-only/-filecopy-overwrite/-filecopy-mkdir 等待文件传输响应/结束的时长")
 	var click *image.Point
 	flag.Func("click", "在帧缓冲像素坐标 x,y 单击左键，再保存第二帧（需要 -snapshot）", func(value string) error {
 		x, y, ok := strings.Cut(value, ",")
@@ -58,7 +64,10 @@ func run() (err error) {
 	hpAudioUnits := flag.Int("hp-audio-units", 500, "-hp-audio-dump 收满多少个单元就结束（约 100 个/秒）")
 	timeout := flag.Duration("timeout", 10*time.Second, "连接和握手各自的超时；登录总超时为此值的 3 倍，-snapshot 为 6 倍，-click 为 9 倍")
 	flag.Parse()
-	if err := checkPasteboardFlags(*pasteboard, *pasteboardDump, *pasteboardSend, *user, *snapshot, *hp, *adaptive, click != nil); err != nil {
+	if err := checkPasteboardFlags(*pasteboard, *pasteboardDump, *pasteboardSend, *pasteboardSendFileURL, *user, *snapshot, *hp, *adaptive, click != nil); err != nil {
+		return err
+	}
+	if err := checkFileCopyFlags(*filecopyReadOnly, *filecopyProbe, *filecopyOverwrite, *filecopyMkdir, *filecopyTimeout, *user, *snapshot, *pasteboard, *hp, *adaptive, click != nil); err != nil {
 		return err
 	}
 	if *adaptive && *snapshot == "" {
@@ -126,7 +135,19 @@ func run() (err error) {
 		return probeHP(conn, *user, *hpCodec, *hpWait, *hpDump, *hpFrames, *hpAudioDump, *hpAudioUnits)
 	}
 	if *pasteboard > 0 {
-		return probePasteboard(conn, *user, *pasteboard, *pasteboardDump, *pasteboardSend, os.Stdout)
+		return probePasteboard(conn, *user, *pasteboard, *pasteboardDump, *pasteboardSend, *pasteboardSendFileURL, os.Stdout)
+	}
+	if *filecopyReadOnly {
+		return probeFileCopyReadOnly(conn, *user, *filecopyTimeout, os.Stdout)
+	}
+	if *filecopyProbe {
+		return probeFileCopy(conn, *user, *filecopyTimeout, os.Stdout)
+	}
+	if *filecopyOverwrite {
+		return probeFileCopyOverwrite(conn, *user, *filecopyTimeout, os.Stdout)
+	}
+	if *filecopyMkdir {
+		return probeFileCopyMkdir(conn, *user, *filecopyTimeout, os.Stdout)
 	}
 	if *snapshot != "" {
 		password, err := readPassword()

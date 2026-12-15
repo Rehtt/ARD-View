@@ -127,6 +127,8 @@ type Update struct {
 	PasteboardPNG []byte
 	// Media 是本条消息里的 1010 矩形回复（仅高性能会话），按到达顺序。
 	Media []hpmedia.Reply
+	// FileCopy 是本条消息里的 0x22 文件传输消息，按到达顺序。
+	FileCopy []FileCopyMessage
 }
 
 // Session 是已建立的屏幕共享会话。ReadUpdate 只能在一个 goroutine 里调用；
@@ -562,6 +564,8 @@ func (s *Session) ReadUpdate() (Update, error) {
 		}
 	case 0x1f:
 		return u, s.readPasteboard(&u)
+	case 0x22:
+		return u, s.readFileCopy(&u)
 	case 0x14:
 		command, ok, err := readMiscStatus(s.br)
 		if err != nil {

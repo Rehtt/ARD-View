@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"net/url"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/image/tiff"
 )
@@ -21,10 +24,11 @@ var (
 )
 
 const (
-	pasteboardTextFlavor = "public.utf8-plain-text"
-	pasteboardPNGFlavor  = "public.png"
-	pasteboardTIFFFlavor = "public.tiff"
-	pngSignature         = "\x89PNG\r\n\x1a\n"
+	pasteboardTextFlavor    = "public.utf8-plain-text"
+	pasteboardPNGFlavor     = "public.png"
+	pasteboardTIFFFlavor    = "public.tiff"
+	pasteboardFileURLFlavor = "public.file-url"
+	pngSignature            = "\x89PNG\r\n\x1a\n"
 	// 归档里一个 flavor 至少占 16 字节（名字长度、保留、tag 数、数据长度），一个 tag 至少占 8 字节。
 	minFlavorSize = 16
 	minTagSize    = 8
@@ -43,10 +47,13 @@ func (s *Session) SendPasteboardText(text string) error {
 	return s.SendPasteboard(PasteboardContent{Text: text})
 }
 
-// PasteboardContent 是要放到 Mac 剪贴板上的内容，放在同一个 item 里。
+// PasteboardContent 是要放到 Mac 剪贴板上的内容。
+// 通常 Text 和 PNG 放在同一个 item 里；Files 非空时每个路径各自生成一个 file URL item，
+// 且不能同时设置 Text 或 PNG。
 type PasteboardContent struct {
-	Text string // 空表示没有文本
-	PNG  []byte // 空表示没有图片
+	Text  string   // 空表示没有文本
+	PNG   []byte   // 空表示没有图片
+	Files []string // 要放到剪贴板上的文件 POSIX 绝对路径；仅用于构建 file URL，不读取本地文件
 }
 
 // SendPasteboard 把内容放到 Mac 的剪贴板上；空内容清空它。可从其他 goroutine 调用。
@@ -75,6 +82,9 @@ func (s *Session) SendPasteboard(content PasteboardContent) error {
 }
 
 func buildPasteboardArchive(content PasteboardContent) ([]byte, error) {
+	if len(content.Files) > 0 {
+		return buildPasteboardFileURLsArchive(content)
+	}
 	if len(content.Text) > maxPasteboardText {
 		return nil, fmt.Errorf("剪贴板文本长度 %d 超过上限 %d", len(content.Text), maxPasteboardText)
 	}
@@ -103,6 +113,41 @@ func buildPasteboardArchive(content PasteboardContent) ([]byte, error) {
 	}
 	binary.BigEndian.PutUint32(archive, count)
 	return append(archive, content.PNG...), nil
+}
+
+func buildPasteboardFileURLsArchive(content PasteboardContent) ([]byte, error) {
+	if content.Text != "" || len(content.PNG) > 0 {
+		return nil, errors.New("剪贴板 file URL 不能与文本或 PNG 同用")
+	}
+	var archive []byte
+	for _, path := range content.Files {
+		if err := validatePasteboardFilePath(path); err != nil {
+			return nil, err
+		}
+		fileURL := (&url.URL{Scheme: "file", Path: path}).String()
+		archive = binary.BigEndian.AppendUint32(archive, 1)
+		archive = appendPasteboardFlavorHeader(archive, pasteboardFileURLFlavor, nil, len(fileURL))
+		archive = append(archive, fileURL...)
+	}
+	if size := int64(len(archive)); size > maxPasteboardArchive {
+		return nil, fmt.Errorf("剪贴板归档长度 %d 超过上限 %d", size, maxPasteboardArchive)
+	}
+	return archive, nil
+}
+
+func validatePasteboardFilePath(path string) error {
+	if len(path) == 0 || path[0] != '/' {
+		return fmt.Errorf("剪贴板文件路径 %q 必须是非空的 POSIX 绝对路径", path)
+	}
+	if !utf8.ValidString(path) {
+		return fmt.Errorf("剪贴板文件路径 %q 不是合法 UTF-8", path)
+	}
+	for _, r := range path {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("剪贴板文件路径 %q 含控制字符", path)
+		}
+	}
+	return nil
 }
 
 func appendPasteboardFlavorHeader(archive []byte, name string, tags [][2]string, dataSize int) []byte {

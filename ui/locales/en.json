@@ -543,5 +543,273 @@
   "noSavedPassword": "No saved password",
   "@noSavedPassword": {
     "description": "Error text for a missing saved password."
+  },
+  "menuFile": "File",
+  "@menuFile": {
+    "description": "Top bar menu for file transfer."
+  },
+  "uploadFiles": "Upload files…",
+  "@uploadFiles": {
+    "description": "Menu item that opens the local file picker for uploading to the Mac."
+  },
+  "downloadFile": "Download file…",
+  "@downloadFile": {
+    "description": "Menu item that opens the dialog for entering a Mac file path to download."
+  },
+  "fileDropHint": "Release to upload to Mac: {dir}",
+  "@fileDropHint": {
+    "description": "Hint shown while files are dragged over the remote screen.",
+    "placeholders": {
+      "dir": {
+        "type": "String",
+        "example": "/Users/alice/Downloads"
+      }
+    }
+  },
+  "downloadDialogTitle": "Download file",
+  "@downloadDialogTitle": {
+    "description": "Title of the in-session download dialog and native save dialog."
+  },
+  "downloadPathLabel": "Mac file path",
+  "@downloadPathLabel": {
+    "description": "Label of the remote file path field in the download dialog."
+  },
+  "downloadAction": "Download",
+  "@downloadAction": {
+    "description": "Confirm button of the download dialog."
+  },
+  "errDownloadPathEmpty": "Path cannot be empty",
+  "@errDownloadPathEmpty": {
+    "description": "Validation error when the download path is empty."
+  },
+  "errDownloadPathAbsolute": "Path must be absolute and start with /",
+  "@errDownloadPathAbsolute": {
+    "description": "Validation error when the download path is not absolute."
+  },
+  "errDownloadPathTrailingSlash": "Path cannot end with /",
+  "@errDownloadPathTrailingSlash": {
+    "description": "Validation error when the download path ends with a slash."
+  },
+  "errDownloadPathInvalid": "Invalid path",
+  "@errDownloadPathInvalid": {
+    "description": "Validation error when the download path or file name is invalid."
+  },
+  "errDownloadPathTooLong": "Path is too long",
+  "@errDownloadPathTooLong": {
+    "description": "Validation error when the download path exceeds the protocol limit."
+  },
+  "fileCopyUnsupported": "The Mac does not support file transfer (0x22)",
+  "@fileCopyUnsupported": {
+    "description": "Status shown when the server does not accept file transfer messages."
+  },
+  "fileCopyDisabled": "File transfer stopped. Reconnect to use it again",
+  "@fileCopyDisabled": {
+    "description": "Status shown when a later transfer is attempted after the session stopped file transfers."
+  },
+  "fileCopyTimeout": "Timed out waiting for the Mac. File transfer stopped; reconnect to use it again",
+  "@fileCopyTimeout": {
+    "description": "Error text when waiting for a file transfer response times out."
+  },
+  "uploadProgress": "Uploading {name}: {percent, number, ::group-off}%",
+  "@uploadProgress": {
+    "description": "Upload progress status.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "report.pdf"
+      },
+      "percent": {
+        "type": "int",
+        "example": "42"
+      }
+    }
+  },
+  "uploadSuccess": "Uploaded {original} → {final} to {dir}",
+  "@uploadSuccess": {
+    "description": "Upload success status showing the original and final names and target directory.",
+    "placeholders": {
+      "original": {
+        "type": "String",
+        "example": "a.txt"
+      },
+      "final": {
+        "type": "String",
+        "example": "a 2.txt"
+      },
+      "dir": {
+        "type": "String",
+        "example": "/Users/alice/Downloads"
+      }
+    }
+  },
+  "uploadFailed": "Upload failed: {name}: {error}",
+  "@uploadFailed": {
+    "description": "Upload failure status.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "a.txt"
+      },
+      "error": {
+        "type": "String",
+        "example": "permission denied"
+      }
+    }
+  },
+  "uploadNotRegular": "Not a regular file: {path}",
+  "@uploadNotRegular": {
+    "description": "Status shown when a dropped or selected upload path is not a regular file.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "/tmp/folder"
+      }
+    }
+  },
+  "invalidFileName": "Invalid file name",
+  "@invalidFileName": {
+    "description": "Reason shown when an upload file name is not allowed by the protocol."
+  },
+  "fileTooLarge": "File is larger than 4 GB",
+  "@fileTooLarge": {
+    "description": "Reason shown when an upload file exceeds the uint32 size limit."
+  },
+  "downloadProgress": "Downloading {name}: {percent, number, ::group-off}%",
+  "@downloadProgress": {
+    "description": "Download progress status.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "photo.png"
+      },
+      "percent": {
+        "type": "int",
+        "example": "42"
+      }
+    }
+  },
+  "downloadSuccess": "Downloaded to {path}",
+  "@downloadSuccess": {
+    "description": "Download success status showing the local path.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "C:\\Users\\alice\\Downloads\\photo.png"
+      }
+    }
+  },
+  "downloadFailed": "Download failed: {name}: {error}",
+  "@downloadFailed": {
+    "description": "Download failure status.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "photo.png"
+      },
+      "error": {
+        "type": "String",
+        "example": "EOF"
+      }
+    }
+  },
+  "fileCopyNoStat": "The Mac did not report the file size",
+  "@fileCopyNoStat": {
+    "description": "Download error when no Stat message was received."
+  },
+  "fileCopyBadStat": "Invalid file size from the Mac",
+  "@fileCopyBadStat": {
+    "description": "Download error when the Stat message is malformed."
+  },
+  "fileCopySizeMismatch": "Size mismatch: expected {expected, number, ::group-off} bytes, got {actual, number, ::group-off}",
+  "@fileCopySizeMismatch": {
+    "description": "Download error when the written byte count does not match the reported size.",
+    "placeholders": {
+      "expected": {
+        "type": "int",
+        "example": "1024"
+      },
+      "actual": {
+        "type": "int",
+        "example": "512"
+      }
+    }
+  },
+  "fileCopySizeExceeded": "The Mac sent more data than its reported file size",
+  "@fileCopySizeExceeded": {
+    "description": "Download error when data chunks exceed the reported size."
+  },
+  "fileCopyWriteFailed": "Failed to write local file: {error}",
+  "@fileCopyWriteFailed": {
+    "description": "Download error when writing to the local temporary file fails.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "no space left on device"
+      }
+    }
+  },
+  "fileCopyEndError": "The Mac reported a transfer error (status {arg, number, ::group-off})",
+  "@fileCopyEndError": {
+    "description": "Download error when the End message carries a non-zero argument.",
+    "placeholders": {
+      "arg": {
+        "type": "int",
+        "example": "1"
+      }
+    }
+  },
+  "fileCopyStatusError": "The Mac returned error code {code, number, ::group-off}",
+  "@fileCopyStatusError": {
+    "description": "File transfer error carrying the error code from a status message.",
+    "placeholders": {
+      "code": {
+        "type": "int",
+        "example": "1"
+      }
+    }
+  },
+  "fileCopyInvalidStatus": "The Mac returned an invalid transfer status",
+  "@fileCopyInvalidStatus": {
+    "description": "File transfer error when the status message payload is malformed."
+  },
+  "fileOpenDialogFailed": "File dialog failed: {error}",
+  "@fileOpenDialogFailed": {
+    "description": "Status shown when opening the native upload file picker fails.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "permission denied"
+      }
+    }
+  },
+  "fileTransferTitle": "File transfer",
+  "@fileTransferTitle": {
+    "description": "Title of the file transfer progress dialog."
+  },
+  "saveLocation": "Save location: {path}",
+  "@saveLocation": {
+    "description": "Save location shown in the file transfer dialog.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "/Users/alice/Downloads/report.pdf"
+      }
+    }
+  },
+  "transferProgressLabel": "Transfer progress",
+  "@transferProgressLabel": {
+    "description": "Accessible label of the file transfer progress bar."
+  },
+  "uploadInProgress": "Uploading…",
+  "@uploadInProgress": {
+    "description": "Status shown while an upload is in progress."
+  },
+  "downloadInProgress": "Downloading…",
+  "@downloadInProgress": {
+    "description": "Status shown while a download is in progress."
+  },
+  "uploadWaitingConfirm": "Waiting for the Mac to confirm…",
+  "@uploadWaitingConfirm": {
+    "description": "Status shown after the upload data is sent and the app waits for the Mac's confirmation."
   }
 }

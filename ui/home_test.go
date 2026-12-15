@@ -34,21 +34,43 @@ type fakeRemote struct {
 	fb      *image.RGBA
 	closes  atomic.Int32
 
-	mu      sync.Mutex
-	sent    []sentEvent
-	keys    []keyCall // 与 sent 分开记录；顺序检查见 order
-	order   []string  // 键盘和指针调用的先后
-	noScr   bool      // 为真时 ServerInit 不声明接受滚轮
-	rtt     time.Duration
-	rttOK   bool
-	bytes   uint64
-	bytesOK bool
+	mu         sync.Mutex
+	sent       []sentEvent
+	keys       []keyCall // 与 sent 分开记录；顺序检查见 order
+	order      []string  // 键盘和指针调用的先后
+	noScr      bool      // 为真时 ServerInit 不声明接受滚轮
+	noFileCopy bool      // 为真时 ServerInit 不声明接受 0x22 文件传输
+	rtt        time.Duration
+	rttOK      bool
+	bytes      uint64
+	bytesOK    bool
 
 	fetches int                         // FetchPasteboard 调用次数
 	clips   []session.PasteboardContent // SendPasteboard 收到的内容
 	scales  []float64                   // SetServerScaling 收到的系数
 
 	displayCalls []displayCall // SetDisplay 的调用
+
+	fileCopies []session.FileCopyMessage // SendFileCopy 的调用（Payload 已复制）
+}
+
+func (f *fakeRemote) SendFileCopy(m session.FileCopyMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m.Payload = append([]byte(nil), m.Payload...)
+	f.fileCopies = append(f.fileCopies, m)
+	return nil
+}
+
+func (f *fakeRemote) fileCopyCalls() []session.FileCopyMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]session.FileCopyMessage, len(f.fileCopies))
+	for i, m := range f.fileCopies {
+		m.Payload = append([]byte(nil), m.Payload...)
+		out[i] = m
+	}
+	return out
 }
 
 func (f *fakeRemote) FetchPasteboard() error {
@@ -230,6 +252,9 @@ func (f *fakeRemote) ServerInit() session.ServerInit {
 	si := session.ServerInit{Width: 8, Height: 6, Name: "测试Mac"}
 	if !f.noScr {
 		si.Commands[0x17/8] |= 0x80 >> (0x17 % 8)
+	}
+	if !f.noFileCopy {
+		si.Commands[0x22/8] |= 0x80 >> (0x22 % 8)
 	}
 	return si
 }

@@ -215,6 +215,10 @@ func TestSendPasteboardWire(t *testing.T) {
 	}{
 		{"只有 PNG", PasteboardContent{PNG: []byte(pngData)}, pbItem(imageFlavor)},
 		{"文本和 PNG", PasteboardContent{Text: "你好", PNG: []byte(pngData)}, pbItem(pbFlavor("public.utf8-plain-text", nil, "你好"), imageFlavor)},
+		{"两个文件", PasteboardContent{Files: []string{"/private/tmp/a.txt", "/private/tmp/b.txt"}}, cat(
+			pbItem(pbFlavor("public.file-url", nil, "file:///private/tmp/a.txt")),
+			pbItem(pbFlavor("public.file-url", nil, "file:///private/tmp/b.txt")),
+		)},
 		{"清空", PasteboardContent{}, pbItem()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,6 +233,100 @@ func TestSendPasteboardWire(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestBuildPasteboardFileURLArchive(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []string
+		urls  []string
+	}{
+		{
+			name:  "单文件",
+			files: []string{"/private/tmp/ard-clip-a.txt"},
+			urls:  []string{"file:///private/tmp/ard-clip-a.txt"},
+		},
+		{
+			name:  "多文件与百分号编码",
+			files: []string{"/private/tmp/ard clip/你好 #1.txt", "/private/tmp/b.txt"},
+			urls: []string{
+				"file:///private/tmp/ard%20clip/%E4%BD%A0%E5%A5%BD%20%231.txt",
+				"file:///private/tmp/b.txt",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			archive, err := buildPasteboardArchive(PasteboardContent{Files: tc.files})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantArchive []byte
+			var wantItems []PasteboardItem
+			for _, fileURL := range tc.urls {
+				wantArchive = append(wantArchive, pbItem(pbFlavor(pasteboardFileURLFlavor, nil, fileURL))...)
+				wantItems = append(wantItems, PasteboardItem{Flavors: []PasteboardFlavor{{
+					Name: pasteboardFileURLFlavor,
+					Data: []byte(fileURL),
+				}}})
+			}
+			if !bytes.Equal(archive, wantArchive) {
+				t.Fatalf("归档 = %x，期望 %x", archive, wantArchive)
+			}
+			items, err := ParsePasteboardArchive(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(items, wantItems) {
+				t.Fatalf("解析结果 = %+v，期望 %+v", items, wantItems)
+			}
+			for _, item := range items {
+				if len(item.Flavors) != 1 || len(item.Flavors[0].Tags) != 0 || item.Flavors[0].Reserved != 0 {
+					t.Fatalf("file URL item 结构异常：%+v", item)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildPasteboardFileURLRejectsInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		content   PasteboardContent
+		wantError string
+	}{
+		{"空路径", PasteboardContent{Files: []string{""}}, "绝对路径"},
+		{"相对路径", PasteboardContent{Files: []string{"private/tmp/a.txt"}}, "绝对路径"},
+		{"含 NUL", PasteboardContent{Files: []string{"/private/tmp/a\x00b"}}, "控制字符"},
+		{"含换行", PasteboardContent{Files: []string{"/private/tmp/a\nb"}}, "控制字符"},
+		{"非法 UTF-8", PasteboardContent{Files: []string{"/private/tmp/\xff"}}, "UTF-8"},
+		{"与文本冲突", PasteboardContent{Text: "x", Files: []string{"/private/tmp/a"}}, "不能与"},
+		{"与 PNG 冲突", PasteboardContent{PNG: []byte(pngSignature), Files: []string{"/private/tmp/a"}}, "不能与"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := buildPasteboardArchive(tc.content); err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("错误 = %v，期望包含 %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestBuildPasteboardFileURLArchiveLimit(t *testing.T) {
+	content := PasteboardContent{Files: []string{"/private/tmp/ard-clip-a.txt"}}
+	archive, err := buildPasteboardArchive(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLimit := maxPasteboardArchive
+	t.Cleanup(func() { maxPasteboardArchive = oldLimit })
+	maxPasteboardArchive = int64(len(archive) - 1)
+	if _, err := buildPasteboardArchive(content); err == nil || !strings.Contains(err.Error(), "归档长度") {
+		t.Fatalf("归档超限错误 = %v", err)
+	}
+	maxPasteboardArchive = int64(len(archive))
+	if _, err := buildPasteboardArchive(content); err != nil {
+		t.Fatalf("恰好等于上限应通过：%v", err)
 	}
 }
 

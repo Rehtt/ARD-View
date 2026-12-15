@@ -212,3 +212,62 @@ func TestTruncatedRecord(t *testing.T) {
 		}
 	}
 }
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+type timeoutOnceReader struct {
+	times int
+	rest  io.Reader
+}
+
+func (r *timeoutOnceReader) Read(p []byte) (int, error) {
+	if r.times > 0 {
+		r.times--
+		return 0, timeoutError{}
+	}
+	return r.rest.Read(p)
+}
+
+func TestReadTimeoutRetry(t *testing.T) {
+	wire := referenceWire(t, append([]byte{0, 1, 'x'}, make([]byte, 9)...))
+	src := &timeoutOnceReader{times: 1, rest: bytes.NewReader(wire)}
+	reader := NewReader(src, testKey, testIV)
+	var dst [1]byte
+	if n, err := reader.Read(dst[:]); n != 0 || !isTimeout(err) {
+		t.Fatalf("首次读超时得到 (%d, %v)", n, err)
+	}
+	if n, err := reader.Read(dst[:]); n != 1 || err != nil || dst[0] != 'x' {
+		t.Fatalf("超时重试得到 (%d, %q, %v)", n, dst[:n], err)
+	}
+}
+
+type partialTimeoutReader struct {
+	sent bool
+	rest io.Reader
+}
+
+func (r *partialTimeoutReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		p[0] = 0
+		return 1, timeoutError{}
+	}
+	return r.rest.Read(p)
+}
+
+func TestPartialHeaderTimeoutCached(t *testing.T) {
+	wire := referenceWire(t, append([]byte{0, 1, 'x'}, make([]byte, 9)...))
+	reader := NewReader(&partialTimeoutReader{rest: bytes.NewReader(wire)}, testKey, testIV)
+	var dst [1]byte
+	_, first := reader.Read(dst[:])
+	if !isTimeout(first) {
+		t.Fatalf("期望读超时，得到 %v", first)
+	}
+	if n, err := reader.Read(dst[:]); n != 0 || err != first {
+		t.Fatalf("部分记录头读出后应保留错误 %v，得到 (%d, %v)", first, n, err)
+	}
+}

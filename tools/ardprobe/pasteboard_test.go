@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -88,6 +89,7 @@ func TestCheckPasteboardFlags(t *testing.T) {
 		name                       string
 		wait                       time.Duration
 		dump, send, user, snapshot string
+		fileURL                    bool
 		hp, adaptive, click        bool
 		wantError                  string
 	}{
@@ -95,17 +97,22 @@ func TestCheckPasteboardFlags(t *testing.T) {
 		{name: "只监听", wait: time.Second, user: "me"},
 		{name: "监听并导出", wait: time.Second, user: "me", dump: "build/pasteboard"},
 		{name: "监听并发送", wait: time.Second, user: "me", send: "image.png"},
+		{name: "监听并发送 file URL", wait: time.Second, user: "me", fileURL: true},
 		{name: "负数", wait: -time.Second, wantError: "不能为负数"},
 		{name: "缺少监听时长", dump: "build/pasteboard", wantError: "-pasteboard-dump 必须同时指定"},
 		{name: "发送缺少监听时长", send: "image.png", wantError: "-pasteboard-send 必须同时指定"},
+		{name: "file URL 缺少监听时长", fileURL: true, wantError: "-pasteboard-send-fileurl 必须同时指定"},
 		{name: "缺少用户名", wait: time.Second, wantError: "需要 -user"},
+		{name: "file URL 缺少用户名", wait: time.Second, fileURL: true, wantError: "需要 -user"},
+		{name: "file URL 与发送 PNG 互斥", wait: time.Second, user: "me", send: "image.png", fileURL: true, wantError: "-pasteboard-send-fileurl 与 -pasteboard-send 不能同用"},
 		{name: "截图冲突", wait: time.Second, user: "me", snapshot: "out.png", wantError: "不能与"},
+		{name: "file URL 截图冲突", wait: time.Second, user: "me", fileURL: true, snapshot: "out.png", wantError: "不能与"},
 		{name: "高性能冲突", wait: time.Second, user: "me", hp: true, wantError: "不能与"},
 		{name: "Adaptive 冲突", wait: time.Second, user: "me", adaptive: true, wantError: "不能与"},
 		{name: "点击冲突", wait: time.Second, user: "me", click: true, wantError: "不能与"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkPasteboardFlags(tc.wait, tc.dump, tc.send, tc.user, tc.snapshot, tc.hp, tc.adaptive, tc.click)
+			err := checkPasteboardFlags(tc.wait, tc.dump, tc.send, tc.fileURL, tc.user, tc.snapshot, tc.hp, tc.adaptive, tc.click)
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -165,6 +172,56 @@ func TestSendPasteboardPNG(t *testing.T) {
 				t.Fatalf("错误 = %v，已发送 = %v，输出 = %q", err, sent, out.String())
 			}
 		})
+	}
+}
+
+func TestSendPasteboardFileURLs(t *testing.T) {
+	wantFiles := []string{pasteboardProbeFileA}
+	if len(wantFiles) != 1 || wantFiles[0] != "/private/tmp/ard-clip-a.txt" {
+		t.Fatalf("固定探测文件路径被改动：%v", wantFiles)
+	}
+	var out bytes.Buffer
+	sent := false
+	err := sendPasteboardFileURLs(func(content session.PasteboardContent) error {
+		sent = true
+		if content.Text != "" || len(content.PNG) != 0 || len(content.Files) != len(wantFiles) {
+			t.Fatalf("发送内容异常：%+v", content)
+		}
+		for i, want := range wantFiles {
+			if content.Files[i] != want {
+				t.Fatalf("Files[%d] = %q，期望 %q", i, content.Files[i], want)
+			}
+		}
+		return nil
+	}, &out)
+	if err != nil || !sent {
+		t.Fatalf("错误 = %v，已发送 = %v", err, sent)
+	}
+	for _, want := range []string{
+		"已把单个 file URL 写入 Mac 剪贴板",
+		"/private/tmp/ard-clip-a.txt",
+		"osascript -e 'clipboard info'",
+		"Cmd+V",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("输出 %q 缺少 %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "ard-clip-b.txt") {
+		t.Fatalf("输出 %q 不应包含旧路径", out.String())
+	}
+	out.Reset()
+	sendErr := errors.New("发送失败")
+	err = sendPasteboardFileURLs(func(session.PasteboardContent) error { return sendErr }, &out)
+	if !errors.Is(err, sendErr) || out.Len() != 0 {
+		t.Fatalf("错误 = %v，输出 = %q", err, out.String())
+	}
+}
+
+func TestPasteboardFileURLWithFileCopyMutuallyExclusive(t *testing.T) {
+	err := checkFileCopyFlags(false, true, false, false, time.Second, "me", "", time.Second, false, false, false)
+	if err == nil || !strings.Contains(err.Error(), "不能与") {
+		t.Fatalf("错误 = %v，期望与 -pasteboard 互斥", err)
 	}
 }
 

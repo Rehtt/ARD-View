@@ -20,7 +20,10 @@ import (
 	"github.com/Rehtt/ard-view/internal/session"
 )
 
-func checkPasteboardFlags(wait time.Duration, dumpDir, sendPath, user, snapshot string, hp, adaptive, click bool) error {
+// 0x1f file URL 探针只发送这一个固定路径，不读取本地文件，也不提供任意路径参数。
+const pasteboardProbeFileA = "/private/tmp/ard-clip-a.txt"
+
+func checkPasteboardFlags(wait time.Duration, dumpDir, sendPath string, sendFileURL bool, user, snapshot string, hp, adaptive, click bool) error {
 	if wait < 0 {
 		return errors.New("-pasteboard 不能为负数")
 	}
@@ -30,13 +33,19 @@ func checkPasteboardFlags(wait time.Duration, dumpDir, sendPath, user, snapshot 
 	if wait == 0 && sendPath != "" {
 		return errors.New("-pasteboard-send 必须同时指定正时长的 -pasteboard")
 	}
+	if wait == 0 && sendFileURL {
+		return errors.New("-pasteboard-send-fileurl 必须同时指定正时长的 -pasteboard")
+	}
+	if sendPath != "" && sendFileURL {
+		return errors.New("-pasteboard-send-fileurl 与 -pasteboard-send 不能同用")
+	}
 	if wait > 0 && (user == "" || snapshot != "" || hp || adaptive || click) {
 		return errors.New("-pasteboard 需要 -user，且不能与 -snapshot、-hp、-adaptive、-click 同用")
 	}
 	return nil
 }
 
-func probePasteboard(conn net.Conn, user string, wait time.Duration, dumpDir, sendPath string, out io.Writer) error {
+func probePasteboard(conn net.Conn, user string, wait time.Duration, dumpDir, sendPath string, sendFileURL bool, out io.Writer) error {
 	password, err := readPassword()
 	if err != nil {
 		return err
@@ -62,6 +71,11 @@ func probePasteboard(conn net.Conn, user string, wait time.Duration, dumpDir, se
 			return err
 		}
 	}
+	if sendFileURL {
+		if err := sendPasteboardFileURLs(sess.SendPasteboard, out); err != nil {
+			return err
+		}
+	}
 	count, err := listenPasteboard(sess, dumpDir, &diagnostics{out: out})
 	if err != nil {
 		return err
@@ -82,6 +96,15 @@ func sendPasteboardPNG(path string, send func(session.PasteboardContent) error, 
 		return fmt.Errorf("发送剪贴板图片：%w", err)
 	}
 	_, err = fmt.Fprintf(out, "已发送 PNG %d 字节到 Mac 剪贴板，请在 Mac 上粘贴验证\n", len(data))
+	return err
+}
+
+func sendPasteboardFileURLs(send func(session.PasteboardContent) error, out io.Writer) error {
+	files := []string{pasteboardProbeFileA}
+	if err := send(session.PasteboardContent{Files: files}); err != nil {
+		return fmt.Errorf("发送剪贴板 file URL：%w", err)
+	}
+	_, err := fmt.Fprintf(out, "已把单个 file URL 写入 Mac 剪贴板（%s），请在 Mac 上检查 osascript -e 'clipboard info' 并到 Finder 目标文件夹按 Cmd+V 验证\n", files[0])
 	return err
 }
 

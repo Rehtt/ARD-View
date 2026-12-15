@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
+	"os"
 )
 
 const (
@@ -113,19 +115,40 @@ func (r *Reader) Read(dst []byte) (int, error) {
 		return 0, nil
 	}
 	for len(r.pending) == 0 {
-		r.pending, r.err = r.readRecord()
-		if r.err != nil {
-			return 0, r.err
+		pending, err := r.readRecord()
+		if err != nil {
+			var retry *retryableReadError
+			if errors.As(err, &retry) {
+				return 0, retry.err
+			}
+			r.err = err
+			return 0, err
 		}
+		r.pending = pending
 	}
 	count := copy(dst, r.pending)
 	r.pending = r.pending[count:]
 	return count, nil
 }
 
+// retryableReadError 表示在记录开头等待数据时发生的读超时；没有消耗任何字节，可以重试。
+type retryableReadError struct{ err error }
+
+func (e *retryableReadError) Error() string { return e.err.Error() }
+func (e *retryableReadError) Unwrap() error { return e.err }
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
+}
+
 func (r *Reader) readRecord() ([]byte, error) {
 	var header [2]byte
-	if _, err := io.ReadFull(r.src, header[:]); err != nil {
+	n, err := io.ReadFull(r.src, header[:])
+	if err != nil {
+		if n == 0 && isTimeout(err) {
+			return nil, &retryableReadError{err: err}
+		}
 		return nil, err
 	}
 	size := int(binary.BigEndian.Uint16(header[:]))

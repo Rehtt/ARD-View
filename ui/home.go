@@ -352,6 +352,15 @@ type activeSession struct {
 	clipFromMac *atomic.Bool
 	clip        *latestSender[session.PasteboardContent] // 剪贴板发送 goroutine 的待发槽
 
+	uploadDir        string                       // Mac 上传目标目录（/Users/<user>/Downloads）
+	files            *fileTransferManager         // 文件传输队列与 worker
+	fileTransfer     *ui.Signal[fileTransferView] // 最近一次文件传输状态
+	fileTransferOpen *ui.Signal[bool]             // 文件传输弹窗是否打开
+	dragOver         *ui.Signal[bool]             // 文件悬停在画面上，显示拖拽提示
+	downloadOpen     *ui.Signal[bool]             // 会话内下载路径对话框是否打开
+	downloadPath     *ui.Signal[string]           // 下载对话框里输入的 Mac 路径
+	downloadErr      *ui.Signal[string]           // 下载路径校验错误
+
 	scaler    *latestSender[float64] // 缩放请求发送 goroutine 的待发槽
 	scaleSel  ui.Reader[int]         // 缩放选择，属于 App
 	effScale  float64                // Mac 报告的生效缩放系数，没收到过布局时为 1
@@ -564,6 +573,15 @@ func (a *activeSession) close() {
 		// Mac 会在会话结束时自己释放按键。
 		clear(a.keys)
 		a.queue.Close()
+		if a.files != nil {
+			a.files.close()
+		}
+		a.dragOver.Set(false)
+		a.fileTransfer.Set(fileTransferView{})
+		a.fileTransferOpen.Set(false)
+		a.downloadOpen.Set(false)
+		a.downloadPath.Set("")
+		a.downloadErr.Set("")
 		close(a.clip.done)
 		close(a.scaler.done)
 		if a.resizer != nil {
@@ -1170,7 +1188,7 @@ func App(dial Dialer, store Store) func() {
 			}
 		})
 
-		start := func(r Remote, dec videoDecoder) {
+		start := func(r Remote, dec videoDecoder, user string) {
 			src, isHP := r.(videoSource)
 			if !isHP && dec != nil {
 				dec.Close()
@@ -1182,32 +1200,39 @@ func App(dial Dialer, store Store) func() {
 				startPreset = input.PresetMac
 			}
 			a := &activeSession{
-				remote:      r,
-				hp:          hp,
-				hpDiag:      &hpDiag{},
-				diag:        ui.NewSignal(""),
-				hpHint:      ui.NewSignal(""),
-				stats:       ui.NewSignal(statsText{}),
-				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
-				queue:       input.NewQueue(r),
-				clip:        newLatestSender[session.PasteboardContent](),
-				scaler:      newLatestSender[float64](),
-				displayer:   newLatestSender[displayChoice](),
-				displayN:    ui.NewSignal(0),
-				curDisplay:  ui.NewSignal(uint32(0)),
-				scaleSel:    scaleSel,
-				hpResSel:    hpResSel,
-				effScale:    1,
-				lastReq:     1,
-				preset:      ui.NewSignal(startPreset),
-				clipToMac:   clipToMac,
-				clipFromMac: clipFromMac,
-				keys:        map[uint16]uint32{},
-				fbSize:      ui.NewSignal(image.Point{}),
-				cursorCache: make(map[uint32]*cursorShape),
-				cursor:      ui.NewSignal[*cursorShape](nil),
-				ratio:       ui.NewSignal(float32(1)),
-				pointer:     ui.NewSignal(ui.Point{X: -1, Y: -1}),
+				remote:           r,
+				hp:               hp,
+				hpDiag:           &hpDiag{},
+				diag:             ui.NewSignal(""),
+				hpHint:           ui.NewSignal(""),
+				stats:            ui.NewSignal(statsText{}),
+				bitmap:           ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
+				queue:            input.NewQueue(r),
+				clip:             newLatestSender[session.PasteboardContent](),
+				scaler:           newLatestSender[float64](),
+				displayer:        newLatestSender[displayChoice](),
+				displayN:         ui.NewSignal(0),
+				curDisplay:       ui.NewSignal(uint32(0)),
+				scaleSel:         scaleSel,
+				hpResSel:         hpResSel,
+				effScale:         1,
+				lastReq:          1,
+				preset:           ui.NewSignal(startPreset),
+				clipToMac:        clipToMac,
+				clipFromMac:      clipFromMac,
+				keys:             map[uint16]uint32{},
+				fbSize:           ui.NewSignal(image.Point{}),
+				cursorCache:      make(map[uint32]*cursorShape),
+				cursor:           ui.NewSignal[*cursorShape](nil),
+				ratio:            ui.NewSignal(float32(1)),
+				pointer:          ui.NewSignal(ui.Point{X: -1, Y: -1}),
+				uploadDir:        fileUploadTargetDir(user),
+				fileTransfer:     ui.NewSignal(fileTransferView{}),
+				fileTransferOpen: ui.NewSignal(false),
+				dragOver:         ui.NewSignal(false),
+				downloadOpen:     ui.NewSignal(false),
+				downloadPath:     ui.NewSignal(""),
+				downloadErr:      ui.NewSignal(""),
 				onScale: func(i int) {
 					if id := activeID; id != "" {
 						update(id, func(p *profiles.Profile) { p.Scale = i })
@@ -1219,6 +1244,12 @@ func App(dial Dialer, store Store) func() {
 					}
 				},
 			}
+			sender, _ := fileTransferSupported(r)
+			a.files = newFileTransferManager(sender, a.uploadDir, func(view fileTransferView) {
+				c.Post(func() {
+					a.applyFileTransferView(view)
+				})
+			})
 			if startPreset == input.PresetPC {
 				presetKeys(true)
 			} else {
@@ -1321,6 +1352,9 @@ func App(dial Dialer, store Store) func() {
 						// Mac 剪贴板变化，请求内容；Mac 不接受时出错，忽略。
 						_ = r.FetchPasteboard()
 					}
+					if len(u.FileCopy) > 0 {
+						a.files.deliver(u.FileCopy)
+					}
 					if text, png := pasteboardOf(u); text != "" || len(png) > 0 {
 						c.Post(func() { a.pullRemote(c, text, png) })
 					}
@@ -1397,7 +1431,7 @@ func App(dial Dialer, store Store) func() {
 							q.SavePassword = true
 						}
 					})
-					start(r, dec)
+					start(r, dec, p.User)
 				})
 			}()
 		}
@@ -1520,6 +1554,7 @@ func App(dial Dialer, store Store) func() {
 						}
 						a.statsMenuButton(show)
 						a.inputMenuButton(systemKeys, userSetKeys, &settings, persist)
+						a.fileMenuButton(c)
 						a.presetButton(func(toPC bool) {
 							settings.CtrlAsCommand = !toPC
 							presetKeys(toPC)
@@ -1546,6 +1581,15 @@ func App(dial Dialer, store Store) func() {
 						return ""
 					}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
 				})
+				// 文件拖拽悬停提示，放在顶栏下方，显示实际的 Mac 上传目标目录。
+				ui.Show(func() bool { a := current.Get(); return a != nil && a.dragOver.Get() }, func() {
+					ui.Text(func() string {
+						if a := current.Get(); a != nil {
+							return locales.FileDropHint(a.uploadDir)
+						}
+						return ""
+					}).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
+				})
 				ui.Dynamic(func() {
 					a := current.Peek()
 					if a == nil {
@@ -1558,9 +1602,18 @@ func App(dial Dialer, store Store) func() {
 						a.bindKeyboard(a.img)
 						a.bindClipboard()
 						a.bindScale()
+						a.bindFileDrop()
 						a.cursorOverlay()
 					})
 				})
+				if a := current.Peek(); a != nil {
+					ui.Dialog(a.downloadOpen, func(panel ui.Element) {
+						a.downloadDialog(c, panel)
+					})
+					ui.Dialog(a.fileTransferOpen, func(panel ui.Element) {
+						a.fileTransferDialog(panel)
+					})
+				}
 			})
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Padding(16)).Children(func() {

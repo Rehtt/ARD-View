@@ -1317,3 +1317,637 @@ func NoSavedPassword() string {
 func (msgs Messages) NoSavedPassword() string {
 	return Catalog.Format(msgs.locale, "noSavedPassword", nil)
 }
+
+// MenuFile says "File"
+// in the language the app shows.
+//
+// Top bar menu for file transfer.
+func MenuFile() string {
+	return i18n.Say(func(l string) string { return In(l).MenuFile() })
+}
+
+// MenuFile says "File"
+// in the language of msgs.
+//
+// Top bar menu for file transfer.
+func (msgs Messages) MenuFile() string {
+	return Catalog.Format(msgs.locale, "menuFile", nil)
+}
+
+// UploadFiles says "Upload files…"
+// in the language the app shows.
+//
+// Menu item that opens the local file picker for uploading to the Mac.
+func UploadFiles() string {
+	return i18n.Say(func(l string) string { return In(l).UploadFiles() })
+}
+
+// UploadFiles says "Upload files…"
+// in the language of msgs.
+//
+// Menu item that opens the local file picker for uploading to the Mac.
+func (msgs Messages) UploadFiles() string {
+	return Catalog.Format(msgs.locale, "uploadFiles", nil)
+}
+
+// DownloadFile says "Download file…"
+// in the language the app shows.
+//
+// Menu item that opens the dialog for entering a Mac file path to download.
+func DownloadFile() string {
+	return i18n.Say(func(l string) string { return In(l).DownloadFile() })
+}
+
+// DownloadFile says "Download file…"
+// in the language of msgs.
+//
+// Menu item that opens the dialog for entering a Mac file path to download.
+func (msgs Messages) DownloadFile() string {
+	return Catalog.Format(msgs.locale, "downloadFile", nil)
+}
+
+// FileDropHint says "Release to upload to Mac: {dir}"
+// in the language the app shows.
+//
+// Hint shown while files are dragged over the remote screen.
+func FileDropHint(dir string) string {
+	return i18n.Say(func(l string) string { return In(l).FileDropHint(dir) })
+}
+
+// FileDropHint says "Release to upload to Mac: {dir}"
+// in the language of msgs.
+//
+// Hint shown while files are dragged over the remote screen.
+func (msgs Messages) FileDropHint(dir string) string {
+	return Catalog.Format(msgs.locale, "fileDropHint", map[string]any{"dir": dir})
+}
+
+// DownloadDialogTitle says "Download file"
+// in the language the app shows.
+//
+// Title of the in-session download dialog and native save dialog.
+func DownloadDialogTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DownloadDialogTitle() })
+}
+
+// DownloadDialogTitle says "Download file"
+// in the language of msgs.
+//
+// Title of the in-session download dialog and native save dialog.
+func (msgs Messages) DownloadDialogTitle() string {
+	return Catalog.Format(msgs.locale, "downloadDialogTitle", nil)
+}
+
+// DownloadPathLabel says "Mac file path"
+// in the language the app shows.
+//
+// Label of the remote file path field in the download dialog.
+func DownloadPathLabel() string {
+	return i18n.Say(func(l string) string { return In(l).DownloadPathLabel() })
+}
+
+// DownloadPathLabel says "Mac file path"
+// in the language of msgs.
+//
+// Label of the remote file path field in the download dialog.
+func (msgs Messages) DownloadPathLabel() string {
+	return Catalog.Format(msgs.locale, "downloadPathLabel", nil)
+}
+
+// DownloadAction says "Download"
+// in the language the app shows.
+//
+// Confirm button of the download dialog.
+func DownloadAction() string {
+	return i18n.Say(func(l string) string { return In(l).DownloadAction() })
+}
+
+// DownloadAction says "Download"
+// in the language of msgs.
+//
+// Confirm button of the download dialog.
+func (msgs Messages) DownloadAction() string {
+	return Catalog.Format(msgs.locale, "downloadAction", nil)
+}
+
+// ErrDownloadPathEmpty says "Path cannot be empty"
+// in the language the app shows.
+//
+// Validation error when the download path is empty.
+func ErrDownloadPathEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathEmpty() })
+}
+
+// ErrDownloadPathEmpty says "Path cannot be empty"
+// in the language of msgs.
+//
+// Validation error when the download path is empty.
+func (msgs Messages) ErrDownloadPathEmpty() string {
+	return Catalog.Format(msgs.locale, "errDownloadPathEmpty", nil)
+}
+
+// ErrDownloadPathAbsolute says "Path must be absolute and start with /"
+// in the language the app shows.
+//
+// Validation error when the download path is not absolute.
+func ErrDownloadPathAbsolute() string {
+	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathAbsolute() })
+}
+
+// ErrDownloadPathAbsolute says "Path must be absolute and start with /"
+// in the language of msgs.
+//
+// Validation error when the download path is not absolute.
+func (msgs Messages) ErrDownloadPathAbsolute() string {
+	return Catalog.Format(msgs.locale, "errDownloadPathAbsolute", nil)
+}
+
+// ErrDownloadPathTrailingSlash says "Path cannot end with /"
+// in the language the app shows.
+//
+// Validation error when the download path ends with a slash.
+func ErrDownloadPathTrailingSlash() string {
+	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathTrailingSlash() })
+}
+
+// ErrDownloadPathTrailingSlash says "Path cannot end with /"
+// in the language of msgs.
+//
+// Validation error when the download path ends with a slash.
+func (msgs Messages) ErrDownloadPathTrailingSlash() string {
+	return Catalog.Format(msgs.locale, "errDownloadPathTrailingSlash", nil)
+}
+
+// ErrDownloadPathInvalid says "Invalid path"
+// in the language the app shows.
+//
+// Validation error when the download path or file name is invalid.
+func ErrDownloadPathInvalid() string {
+	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathInvalid() })
+}
+
+// ErrDownloadPathInvalid says "Invalid path"
+// in the language of msgs.
+//
+// Validation error when the download path or file name is invalid.
+func (msgs Messages) ErrDownloadPathInvalid() string {
+	return Catalog.Format(msgs.locale, "errDownloadPathInvalid", nil)
+}
+
+// ErrDownloadPathTooLong says "Path is too long"
+// in the language the app shows.
+//
+// Validation error when the download path exceeds the protocol limit.
+func ErrDownloadPathTooLong() string {
+	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathTooLong() })
+}
+
+// ErrDownloadPathTooLong says "Path is too long"
+// in the language of msgs.
+//
+// Validation error when the download path exceeds the protocol limit.
+func (msgs Messages) ErrDownloadPathTooLong() string {
+	return Catalog.Format(msgs.locale, "errDownloadPathTooLong", nil)
+}
+
+// FileCopyUnsupported says "The Mac does not support file transfer (0x22)"
+// in the language the app shows.
+//
+// Status shown when the server does not accept file transfer messages.
+func FileCopyUnsupported() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyUnsupported() })
+}
+
+// FileCopyUnsupported says "The Mac does not support file transfer (0x22)"
+// in the language of msgs.
+//
+// Status shown when the server does not accept file transfer messages.
+func (msgs Messages) FileCopyUnsupported() string {
+	return Catalog.Format(msgs.locale, "fileCopyUnsupported", nil)
+}
+
+// FileCopyDisabled says "File transfer stopped. Reconnect to use it again"
+// in the language the app shows.
+//
+// Status shown when a later transfer is attempted after the session stopped
+// file transfers.
+func FileCopyDisabled() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyDisabled() })
+}
+
+// FileCopyDisabled says "File transfer stopped. Reconnect to use it again"
+// in the language of msgs.
+//
+// Status shown when a later transfer is attempted after the session stopped
+// file transfers.
+func (msgs Messages) FileCopyDisabled() string {
+	return Catalog.Format(msgs.locale, "fileCopyDisabled", nil)
+}
+
+// FileCopyTimeout says "Timed out waiting for the Mac. File transfer stopped; reconnect to use it again"
+// in the language the app shows.
+//
+// Error text when waiting for a file transfer response times out.
+func FileCopyTimeout() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyTimeout() })
+}
+
+// FileCopyTimeout says "Timed out waiting for the Mac. File transfer stopped; reconnect to use it again"
+// in the language of msgs.
+//
+// Error text when waiting for a file transfer response times out.
+func (msgs Messages) FileCopyTimeout() string {
+	return Catalog.Format(msgs.locale, "fileCopyTimeout", nil)
+}
+
+// UploadProgress says "Uploading {name}: {percent, number, ::group-off}%"
+// in the language the app shows.
+//
+// Upload progress status.
+func UploadProgress(name string, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UploadProgress(name, percent) })
+}
+
+// UploadProgress says "Uploading {name}: {percent, number, ::group-off}%"
+// in the language of msgs.
+//
+// Upload progress status.
+func (msgs Messages) UploadProgress(name string, percent int) string {
+	return Catalog.Format(msgs.locale, "uploadProgress", map[string]any{"name": name, "percent": percent})
+}
+
+// UploadSuccess says "Uploaded {original} → {final} to {dir}"
+// in the language the app shows.
+//
+// Upload success status showing the original and final names and target
+// directory.
+func UploadSuccess(original string, final string, dir string) string {
+	return i18n.Say(func(l string) string { return In(l).UploadSuccess(original, final, dir) })
+}
+
+// UploadSuccess says "Uploaded {original} → {final} to {dir}"
+// in the language of msgs.
+//
+// Upload success status showing the original and final names and target
+// directory.
+func (msgs Messages) UploadSuccess(original string, final string, dir string) string {
+	return Catalog.Format(msgs.locale, "uploadSuccess", map[string]any{"original": original, "final": final, "dir": dir})
+}
+
+// UploadFailed says "Upload failed: {name}: {error}"
+// in the language the app shows.
+//
+// Upload failure status.
+func UploadFailed(name string, error string) string {
+	return i18n.Say(func(l string) string { return In(l).UploadFailed(name, error) })
+}
+
+// UploadFailed says "Upload failed: {name}: {error}"
+// in the language of msgs.
+//
+// Upload failure status.
+func (msgs Messages) UploadFailed(name string, error string) string {
+	return Catalog.Format(msgs.locale, "uploadFailed", map[string]any{"name": name, "error": error})
+}
+
+// UploadNotRegular says "Not a regular file: {path}"
+// in the language the app shows.
+//
+// Status shown when a dropped or selected upload path is not a regular
+// file.
+func UploadNotRegular(path string) string {
+	return i18n.Say(func(l string) string { return In(l).UploadNotRegular(path) })
+}
+
+// UploadNotRegular says "Not a regular file: {path}"
+// in the language of msgs.
+//
+// Status shown when a dropped or selected upload path is not a regular
+// file.
+func (msgs Messages) UploadNotRegular(path string) string {
+	return Catalog.Format(msgs.locale, "uploadNotRegular", map[string]any{"path": path})
+}
+
+// InvalidFileName says "Invalid file name"
+// in the language the app shows.
+//
+// Reason shown when an upload file name is not allowed by the protocol.
+func InvalidFileName() string {
+	return i18n.Say(func(l string) string { return In(l).InvalidFileName() })
+}
+
+// InvalidFileName says "Invalid file name"
+// in the language of msgs.
+//
+// Reason shown when an upload file name is not allowed by the protocol.
+func (msgs Messages) InvalidFileName() string {
+	return Catalog.Format(msgs.locale, "invalidFileName", nil)
+}
+
+// FileTooLarge says "File is larger than 4 GB"
+// in the language the app shows.
+//
+// Reason shown when an upload file exceeds the uint32 size limit.
+func FileTooLarge() string {
+	return i18n.Say(func(l string) string { return In(l).FileTooLarge() })
+}
+
+// FileTooLarge says "File is larger than 4 GB"
+// in the language of msgs.
+//
+// Reason shown when an upload file exceeds the uint32 size limit.
+func (msgs Messages) FileTooLarge() string {
+	return Catalog.Format(msgs.locale, "fileTooLarge", nil)
+}
+
+// DownloadProgress says "Downloading {name}: {percent, number, ::group-off}%"
+// in the language the app shows.
+//
+// Download progress status.
+func DownloadProgress(name string, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).DownloadProgress(name, percent) })
+}
+
+// DownloadProgress says "Downloading {name}: {percent, number, ::group-off}%"
+// in the language of msgs.
+//
+// Download progress status.
+func (msgs Messages) DownloadProgress(name string, percent int) string {
+	return Catalog.Format(msgs.locale, "downloadProgress", map[string]any{"name": name, "percent": percent})
+}
+
+// DownloadSuccess says "Downloaded to {path}"
+// in the language the app shows.
+//
+// Download success status showing the local path.
+func DownloadSuccess(path string) string {
+	return i18n.Say(func(l string) string { return In(l).DownloadSuccess(path) })
+}
+
+// DownloadSuccess says "Downloaded to {path}"
+// in the language of msgs.
+//
+// Download success status showing the local path.
+func (msgs Messages) DownloadSuccess(path string) string {
+	return Catalog.Format(msgs.locale, "downloadSuccess", map[string]any{"path": path})
+}
+
+// DownloadFailed says "Download failed: {name}: {error}"
+// in the language the app shows.
+//
+// Download failure status.
+func DownloadFailed(name string, error string) string {
+	return i18n.Say(func(l string) string { return In(l).DownloadFailed(name, error) })
+}
+
+// DownloadFailed says "Download failed: {name}: {error}"
+// in the language of msgs.
+//
+// Download failure status.
+func (msgs Messages) DownloadFailed(name string, error string) string {
+	return Catalog.Format(msgs.locale, "downloadFailed", map[string]any{"name": name, "error": error})
+}
+
+// FileCopyNoStat says "The Mac did not report the file size"
+// in the language the app shows.
+//
+// Download error when no Stat message was received.
+func FileCopyNoStat() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyNoStat() })
+}
+
+// FileCopyNoStat says "The Mac did not report the file size"
+// in the language of msgs.
+//
+// Download error when no Stat message was received.
+func (msgs Messages) FileCopyNoStat() string {
+	return Catalog.Format(msgs.locale, "fileCopyNoStat", nil)
+}
+
+// FileCopyBadStat says "Invalid file size from the Mac"
+// in the language the app shows.
+//
+// Download error when the Stat message is malformed.
+func FileCopyBadStat() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyBadStat() })
+}
+
+// FileCopyBadStat says "Invalid file size from the Mac"
+// in the language of msgs.
+//
+// Download error when the Stat message is malformed.
+func (msgs Messages) FileCopyBadStat() string {
+	return Catalog.Format(msgs.locale, "fileCopyBadStat", nil)
+}
+
+// FileCopySizeMismatch says "Size mismatch: expected {expected, number, ::group-off} bytes, got {actual, number, ::group-off}"
+// in the language the app shows.
+//
+// Download error when the written byte count does not match the reported
+// size.
+func FileCopySizeMismatch(expected int, actual int) string {
+	return i18n.Say(func(l string) string { return In(l).FileCopySizeMismatch(expected, actual) })
+}
+
+// FileCopySizeMismatch says "Size mismatch: expected {expected, number, ::group-off} bytes, got {actual, number, ::group-off}"
+// in the language of msgs.
+//
+// Download error when the written byte count does not match the reported
+// size.
+func (msgs Messages) FileCopySizeMismatch(expected int, actual int) string {
+	return Catalog.Format(msgs.locale, "fileCopySizeMismatch", map[string]any{"expected": expected, "actual": actual})
+}
+
+// FileCopySizeExceeded says "The Mac sent more data than its reported file size"
+// in the language the app shows.
+//
+// Download error when data chunks exceed the reported size.
+func FileCopySizeExceeded() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopySizeExceeded() })
+}
+
+// FileCopySizeExceeded says "The Mac sent more data than its reported file size"
+// in the language of msgs.
+//
+// Download error when data chunks exceed the reported size.
+func (msgs Messages) FileCopySizeExceeded() string {
+	return Catalog.Format(msgs.locale, "fileCopySizeExceeded", nil)
+}
+
+// FileCopyWriteFailed says "Failed to write local file: {error}"
+// in the language the app shows.
+//
+// Download error when writing to the local temporary file fails.
+func FileCopyWriteFailed(error string) string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyWriteFailed(error) })
+}
+
+// FileCopyWriteFailed says "Failed to write local file: {error}"
+// in the language of msgs.
+//
+// Download error when writing to the local temporary file fails.
+func (msgs Messages) FileCopyWriteFailed(error string) string {
+	return Catalog.Format(msgs.locale, "fileCopyWriteFailed", map[string]any{"error": error})
+}
+
+// FileCopyEndError says "The Mac reported a transfer error (status {arg, number, ::group-off})"
+// in the language the app shows.
+//
+// Download error when the End message carries a non-zero argument.
+func FileCopyEndError(arg int) string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyEndError(arg) })
+}
+
+// FileCopyEndError says "The Mac reported a transfer error (status {arg, number, ::group-off})"
+// in the language of msgs.
+//
+// Download error when the End message carries a non-zero argument.
+func (msgs Messages) FileCopyEndError(arg int) string {
+	return Catalog.Format(msgs.locale, "fileCopyEndError", map[string]any{"arg": arg})
+}
+
+// FileCopyStatusError says "The Mac returned error code {code, number, ::group-off}"
+// in the language the app shows.
+//
+// File transfer error carrying the error code from a status message.
+func FileCopyStatusError(code int) string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyStatusError(code) })
+}
+
+// FileCopyStatusError says "The Mac returned error code {code, number, ::group-off}"
+// in the language of msgs.
+//
+// File transfer error carrying the error code from a status message.
+func (msgs Messages) FileCopyStatusError(code int) string {
+	return Catalog.Format(msgs.locale, "fileCopyStatusError", map[string]any{"code": code})
+}
+
+// FileCopyInvalidStatus says "The Mac returned an invalid transfer status"
+// in the language the app shows.
+//
+// File transfer error when the status message payload is malformed.
+func FileCopyInvalidStatus() string {
+	return i18n.Say(func(l string) string { return In(l).FileCopyInvalidStatus() })
+}
+
+// FileCopyInvalidStatus says "The Mac returned an invalid transfer status"
+// in the language of msgs.
+//
+// File transfer error when the status message payload is malformed.
+func (msgs Messages) FileCopyInvalidStatus() string {
+	return Catalog.Format(msgs.locale, "fileCopyInvalidStatus", nil)
+}
+
+// FileOpenDialogFailed says "File dialog failed: {error}"
+// in the language the app shows.
+//
+// Status shown when opening the native upload file picker fails.
+func FileOpenDialogFailed(error string) string {
+	return i18n.Say(func(l string) string { return In(l).FileOpenDialogFailed(error) })
+}
+
+// FileOpenDialogFailed says "File dialog failed: {error}"
+// in the language of msgs.
+//
+// Status shown when opening the native upload file picker fails.
+func (msgs Messages) FileOpenDialogFailed(error string) string {
+	return Catalog.Format(msgs.locale, "fileOpenDialogFailed", map[string]any{"error": error})
+}
+
+// FileTransferTitle says "File transfer"
+// in the language the app shows.
+//
+// Title of the file transfer progress dialog.
+func FileTransferTitle() string {
+	return i18n.Say(func(l string) string { return In(l).FileTransferTitle() })
+}
+
+// FileTransferTitle says "File transfer"
+// in the language of msgs.
+//
+// Title of the file transfer progress dialog.
+func (msgs Messages) FileTransferTitle() string {
+	return Catalog.Format(msgs.locale, "fileTransferTitle", nil)
+}
+
+// SaveLocation says "Save location: {path}"
+// in the language the app shows.
+//
+// Save location shown in the file transfer dialog.
+func SaveLocation(path string) string {
+	return i18n.Say(func(l string) string { return In(l).SaveLocation(path) })
+}
+
+// SaveLocation says "Save location: {path}"
+// in the language of msgs.
+//
+// Save location shown in the file transfer dialog.
+func (msgs Messages) SaveLocation(path string) string {
+	return Catalog.Format(msgs.locale, "saveLocation", map[string]any{"path": path})
+}
+
+// TransferProgressLabel says "Transfer progress"
+// in the language the app shows.
+//
+// Accessible label of the file transfer progress bar.
+func TransferProgressLabel() string {
+	return i18n.Say(func(l string) string { return In(l).TransferProgressLabel() })
+}
+
+// TransferProgressLabel says "Transfer progress"
+// in the language of msgs.
+//
+// Accessible label of the file transfer progress bar.
+func (msgs Messages) TransferProgressLabel() string {
+	return Catalog.Format(msgs.locale, "transferProgressLabel", nil)
+}
+
+// UploadInProgress says "Uploading…"
+// in the language the app shows.
+//
+// Status shown while an upload is in progress.
+func UploadInProgress() string {
+	return i18n.Say(func(l string) string { return In(l).UploadInProgress() })
+}
+
+// UploadInProgress says "Uploading…"
+// in the language of msgs.
+//
+// Status shown while an upload is in progress.
+func (msgs Messages) UploadInProgress() string {
+	return Catalog.Format(msgs.locale, "uploadInProgress", nil)
+}
+
+// DownloadInProgress says "Downloading…"
+// in the language the app shows.
+//
+// Status shown while a download is in progress.
+func DownloadInProgress() string {
+	return i18n.Say(func(l string) string { return In(l).DownloadInProgress() })
+}
+
+// DownloadInProgress says "Downloading…"
+// in the language of msgs.
+//
+// Status shown while a download is in progress.
+func (msgs Messages) DownloadInProgress() string {
+	return Catalog.Format(msgs.locale, "downloadInProgress", nil)
+}
+
+// UploadWaitingConfirm says "Waiting for the Mac to confirm…"
+// in the language the app shows.
+//
+// Status shown after the upload data is sent and the app waits for the
+// Mac's confirmation.
+func UploadWaitingConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).UploadWaitingConfirm() })
+}
+
+// UploadWaitingConfirm says "Waiting for the Mac to confirm…"
+// in the language of msgs.
+//
+// Status shown after the upload data is sent and the app waits for the
+// Mac's confirmation.
+func (msgs Messages) UploadWaitingConfirm() string {
+	return Catalog.Format(msgs.locale, "uploadWaitingConfirm", nil)
+}
