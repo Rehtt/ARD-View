@@ -352,14 +352,8 @@ type activeSession struct {
 	clipFromMac *atomic.Bool
 	clip        *latestSender[session.PasteboardContent] // 剪贴板发送 goroutine 的待发槽
 
-	uploadDir        string                       // Mac 上传目标目录（/Users/<user>/Downloads）
-	files            *fileTransferManager         // 文件传输队列与 worker
-	fileTransfer     *ui.Signal[fileTransferView] // 最近一次文件传输状态
-	fileTransferOpen *ui.Signal[bool]             // 文件传输弹窗是否打开
-	dragOver         *ui.Signal[bool]             // 文件悬停在画面上，显示拖拽提示
-	downloadOpen     *ui.Signal[bool]             // 会话内下载路径对话框是否打开
-	downloadPath     *ui.Signal[string]           // 下载对话框里输入的 Mac 路径
-	downloadErr      *ui.Signal[string]           // 下载路径校验错误
+	*fileTransfers
+	dragOver *ui.Signal[bool] // 文件悬停在画面上，显示拖拽提示
 
 	scaler    *latestSender[float64] // 缩放请求发送 goroutine 的待发槽
 	scaleSel  ui.Reader[int]         // 缩放选择，属于 App
@@ -573,15 +567,8 @@ func (a *activeSession) close() {
 		// Mac 会在会话结束时自己释放按键。
 		clear(a.keys)
 		a.queue.Close()
-		if a.files != nil {
-			a.files.close()
-		}
+		a.fileTransfers.close()
 		a.dragOver.Set(false)
-		a.fileTransfer.Set(fileTransferView{})
-		a.fileTransferOpen.Set(false)
-		a.downloadOpen.Set(false)
-		a.downloadPath.Set("")
-		a.downloadErr.Set("")
 		close(a.clip.done)
 		close(a.scaler.done)
 		if a.resizer != nil {
@@ -1016,6 +1003,22 @@ func App(dial Dialer, store Store) func() {
 		errText := ui.NewSignal("")
 		connecting := ui.NewSignal("") // 正在连接的设备 ID，空串表示没在连接
 		current := ui.NewSignal[*activeSession](nil)
+		transfer := ui.NewSignal[*homeFileTransfer](nil)
+		closeTransfer := func(a *homeFileTransfer) {
+			transfer.Set(nil)
+			a.close()
+		}
+		ui.Watch(func() *homeFileTransfer {
+			if a := transfer.Get(); a != nil && !a.fileTransferOpen.Get() && a.pending == 0 {
+				return a
+			}
+			return nil
+		}, func(a, _ *homeFileTransfer) {
+			if a != nil && transfer.Peek() == a {
+				closeTransfer(a)
+				errText.Set("")
+			}
+		})
 		activeID := "" // 当前会话的设备 ID，只在主线程访问
 		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory), ui.NewSignal(settings.ShowDebug)}
 		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
@@ -1181,6 +1184,9 @@ func App(dial Dialer, store Store) func() {
 			if a := current.Peek(); a != nil {
 				a.close()
 			}
+			if a := transfer.Peek(); a != nil {
+				closeTransfer(a)
+			}
 			close(saver.done)
 			select { // 等最后一次写盘完成，最多 2 秒
 			case <-saverDone:
@@ -1200,39 +1206,33 @@ func App(dial Dialer, store Store) func() {
 				startPreset = input.PresetMac
 			}
 			a := &activeSession{
-				remote:           r,
-				hp:               hp,
-				hpDiag:           &hpDiag{},
-				diag:             ui.NewSignal(""),
-				hpHint:           ui.NewSignal(""),
-				stats:            ui.NewSignal(statsText{}),
-				bitmap:           ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
-				queue:            input.NewQueue(r),
-				clip:             newLatestSender[session.PasteboardContent](),
-				scaler:           newLatestSender[float64](),
-				displayer:        newLatestSender[displayChoice](),
-				displayN:         ui.NewSignal(0),
-				curDisplay:       ui.NewSignal(uint32(0)),
-				scaleSel:         scaleSel,
-				hpResSel:         hpResSel,
-				effScale:         1,
-				lastReq:          1,
-				preset:           ui.NewSignal(startPreset),
-				clipToMac:        clipToMac,
-				clipFromMac:      clipFromMac,
-				keys:             map[uint16]uint32{},
-				fbSize:           ui.NewSignal(image.Point{}),
-				cursorCache:      make(map[uint32]*cursorShape),
-				cursor:           ui.NewSignal[*cursorShape](nil),
-				ratio:            ui.NewSignal(float32(1)),
-				pointer:          ui.NewSignal(ui.Point{X: -1, Y: -1}),
-				uploadDir:        fileUploadTargetDir(user),
-				fileTransfer:     ui.NewSignal(fileTransferView{}),
-				fileTransferOpen: ui.NewSignal(false),
-				dragOver:         ui.NewSignal(false),
-				downloadOpen:     ui.NewSignal(false),
-				downloadPath:     ui.NewSignal(""),
-				downloadErr:      ui.NewSignal(""),
+				remote:      r,
+				hp:          hp,
+				hpDiag:      &hpDiag{},
+				diag:        ui.NewSignal(""),
+				hpHint:      ui.NewSignal(""),
+				stats:       ui.NewSignal(statsText{}),
+				bitmap:      ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
+				queue:       input.NewQueue(r),
+				clip:        newLatestSender[session.PasteboardContent](),
+				scaler:      newLatestSender[float64](),
+				displayer:   newLatestSender[displayChoice](),
+				displayN:    ui.NewSignal(0),
+				curDisplay:  ui.NewSignal(uint32(0)),
+				scaleSel:    scaleSel,
+				hpResSel:    hpResSel,
+				effScale:    1,
+				lastReq:     1,
+				preset:      ui.NewSignal(startPreset),
+				clipToMac:   clipToMac,
+				clipFromMac: clipFromMac,
+				keys:        map[uint16]uint32{},
+				fbSize:      ui.NewSignal(image.Point{}),
+				cursorCache: make(map[uint32]*cursorShape),
+				cursor:      ui.NewSignal[*cursorShape](nil),
+				ratio:       ui.NewSignal(float32(1)),
+				pointer:     ui.NewSignal(ui.Point{X: -1, Y: -1}),
+				dragOver:    ui.NewSignal(false),
 				onScale: func(i int) {
 					if id := activeID; id != "" {
 						update(id, func(p *profiles.Profile) { p.Scale = i })
@@ -1245,11 +1245,7 @@ func App(dial Dialer, store Store) func() {
 				},
 			}
 			sender, _ := fileTransferSupported(r)
-			a.files = newFileTransferManager(sender, a.uploadDir, func(view fileTransferView) {
-				c.Post(func() {
-					a.applyFileTransferView(view)
-				})
-			})
+			a.fileTransfers = newFileTransfers(c, r, sender, fileUploadTargetDir(user), false)
 			if startPreset == input.PresetPC {
 				presetKeys(true)
 			} else {
@@ -1378,14 +1374,19 @@ func App(dial Dialer, store Store) func() {
 		}
 
 		// dialProfile 用 pw 拨号。saveAfter 为真时，连接成功后才保存密码。
-		dialProfile := func(p profiles.Profile, pw string, saveAfter bool) {
-			opts := session.Options{Adaptive: p.Adaptive && !p.HighPerformance, HighPerformance: p.HighPerformance}
+		dialProfile := func(p profiles.Profile, pw string, saveAfter, forTransfer bool) {
+			var opts session.Options
+			if forTransfer {
+				opts.NoFramebufferRequests = true
+			} else {
+				opts = session.Options{Adaptive: p.Adaptive && !p.HighPerformance, HighPerformance: p.HighPerformance}
+			}
 			errText.Set("")
 			connecting.Set(p.ID)
 			go func() {
 				// 高性能：拨号前先建解码器，失败就不拨号，也不退回标准模式。
 				var dec videoDecoder
-				if p.HighPerformance {
+				if opts.HighPerformance {
 					d, derr := newVideoDecoder()
 					if derr != nil {
 						c.Post(func() {
@@ -1400,27 +1401,30 @@ func App(dial Dialer, store Store) func() {
 					dec = d
 				}
 				r, err := dial(dialCtx, p.Host, p.EffectivePort(), p.User, pw, opts)
+				// 界面退出后，Post 可能不再执行。拨号结果在交给主线程前由取消回调负责清理。
+				release := func() {
+					if err == nil {
+						_ = r.Close()
+					}
+					if dec != nil {
+						dec.Close()
+					}
+				}
+				stopRelease := context.AfterFunc(dialCtx, release)
 				c.Post(func() {
+					if !stopRelease() {
+						return
+					}
 					if viewGone {
-						if err == nil {
-							_ = r.Close()
-						}
-						if dec != nil {
-							dec.Close()
-						}
+						release()
 						return
 					}
 					connecting.Set("")
 					if err != nil {
-						if dec != nil {
-							dec.Close()
-						}
+						release()
 						errText.Set(locales.ConnectionFailed(err.Error()))
 						return
 					}
-					activeID = p.ID
-					scaleSel.Set(p.Scale)
-					hpResSel.Set(hpResIndex(p.HPResolution))
 					if saveAfter {
 						setSecret(p.ID, pw)
 					}
@@ -1431,19 +1435,51 @@ func App(dial Dialer, store Store) func() {
 							q.SavePassword = true
 						}
 					})
+					if forTransfer {
+						sender, ok := fileTransferSupported(r)
+						if !ok {
+							_ = r.Close()
+							errText.Set(locales.FileCopyUnsupported())
+							return
+						}
+						a := &homeFileTransfer{
+							profile:       p,
+							fileTransfers: newFileTransfers(c, r, sender, fileUploadTargetDir(p.User), true),
+						}
+						transfer.Set(a)
+						go a.read(c, func(err error) {
+							if transfer.Peek() == a {
+								closeTransfer(a)
+								errText.Set(locales.ConnectionLost(err.Error()))
+							}
+						})
+						return
+					}
+					activeID = p.ID
+					scaleSel.Set(p.Scale)
+					hpResSel.Set(hpResIndex(p.HPResolution))
 					start(r, dec, p.User)
 				})
 			}()
 		}
 
 		// connectProfile 连接设备：有保存的密码就在后台取，取不到再询问。
-		connectProfile := func(id string) {
+		connectProfile := func(id string, forTransfer bool) {
+			if a := transfer.Peek(); a != nil {
+				if forTransfer && a.profile.ID == id {
+					a.fileTransferOpen.Set(true)
+					errText.Set("")
+				} else {
+					errText.Set(locales.HomeTransferBusy())
+				}
+				return
+			}
 			p, ok := find(id)
 			if !ok || connecting.Peek() != "" || current.Peek() != nil {
 				return
 			}
 			if !p.SavePassword {
-				asking.Set(newAskForm(p))
+				asking.Set(newAskForm(p, forTransfer))
 				return
 			}
 			errText.Set("")
@@ -1456,10 +1492,10 @@ func App(dial Dialer, store Store) func() {
 					}
 					connecting.Set("")
 					if err != nil {
-						asking.Set(newAskForm(p))
+						asking.Set(newAskForm(p, forTransfer))
 						return
 					}
-					dialProfile(p, pw, false)
+					dialProfile(p, pw, false, forTransfer)
 				})
 			}()
 		}
@@ -1528,7 +1564,8 @@ func App(dial Dialer, store Store) func() {
 			deleting.Set("")
 		}
 		actions := cardActions{
-			connect:    connectProfile,
+			connect:    func(id string) { connectProfile(id, false) },
+			transfer:   func(id string) { connectProfile(id, true) },
 			edit:       openEdit,
 			duplicate:  duplicate,
 			remove:     func(id string) { deleting.Set(id) },
@@ -1585,7 +1622,7 @@ func App(dial Dialer, store Store) func() {
 				ui.Show(func() bool { a := current.Get(); return a != nil && a.dragOver.Get() }, func() {
 					ui.Text(func() string {
 						if a := current.Get(); a != nil {
-							return locales.FileDropHint(a.uploadDir)
+							return locales.FileDropHint(a.files.uploadDir)
 						}
 						return ""
 					}).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
@@ -1637,7 +1674,7 @@ func App(dial Dialer, store Store) func() {
 				}, func() {
 					ui.GridView(shown, func(p profiles.Profile) string { return p.ID }, func(p profiles.Profile, r ui.ListRow) {
 						deviceCard(p, r, actions)
-					}).CellSize(200, 120).Select(sel).OnActivate(func(p profiles.Profile) { connectProfile(p.ID) }).
+					}).CellSize(200, 120).Select(sel).OnActivate(func(p profiles.Profile) { actions.connect(p.ID) }).
 						ItemLabel(func(p profiles.Profile) string { return p.Title() }).
 						Label(locales.SavedDevices()).Style(s.Grow(1), s.Gap(12))
 				})
@@ -1648,7 +1685,7 @@ func App(dial Dialer, store Store) func() {
 				ui.DialogFor(asking, func(f *askForm, panel ui.Element) {
 					askDialog(f, panel, func() {
 						asking.Set(nil)
-						dialProfile(f.p, f.pw.Peek(), f.save.Peek())
+						dialProfile(f.p, f.pw.Peek(), f.save.Peek(), f.transfer)
 					}, func() { asking.Set(nil) })
 				})
 				ui.Dialog(settingsOpen, func(panel ui.Element) {
@@ -1662,6 +1699,11 @@ func App(dial Dialer, store Store) func() {
 						ui.Button(locales.Cancel()).OnClick(func() { deleting.Set("") })
 						ui.PrimaryButton(locales.Delete()).OnClick(func() { deleteProfile(id) })
 					})
+				})
+				ui.Dynamic(func() {
+					if a := transfer.Get(); a != nil {
+						ui.Dialog(a.fileTransferOpen, func(panel ui.Element) { a.dialog(c, panel) })
+					}
 				})
 			})
 		})

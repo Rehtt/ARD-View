@@ -180,6 +180,31 @@ func plainMidOK() []byte {
 	return cat([]byte{0x14, 0}, u16(4), []byte{0, 0, 0x01, 0x02}, []byte{0x02})
 }
 
+func TestLayoutWithoutFramebufferRequests(t *testing.T) {
+	var commands [16]byte
+	commands[0x22/8] = 0x80 >> (0x22 % 8)
+	request, err := NewFileCopyStartFileSend("/Users/alice/report.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := startPairOpts(t, 100, 80, 0, commands, plainMidOK(), Options{NoFramebufferRequests: true}, func(m *fakeMac) {
+		m.expect(m.rd, "SetPixelFormat", buildSetPixelFormat())
+		m.expect(m.rd, "SetEncodings", buildSetEncodings(false))
+		m.send(fbUpdate(1, layoutRect(32, 16, 64, 32)))
+		m.expect(m.rd, "StartFileSend", request.Marshal())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := sess.ReadUpdate()
+	if err != nil || u.Layout == nil {
+		t.Fatalf("ReadUpdate = %+v, %v", u, err)
+	}
+	if err := sess.SendFileCopy(request); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFullFlow(t *testing.T) {
 	var comp1, comp2, comp3 []byte
 	var raw1, raw2, raw3 = pixels(4, 2, 10), pixels(3, 3, 50), pixels(5, 2, 90)

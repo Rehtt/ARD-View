@@ -20,6 +20,7 @@ var cardGradient = ui.LinearGradient{Angle: 135, Oklab: true, Stops: []ui.Gradie
 // cardActions 是卡片和它的右键菜单触发的操作，参数是设备 ID。
 type cardActions struct {
 	connect, edit, duplicate, remove func(id string)
+	transfer                         func(id string)
 	connecting                       func(id string) bool // 该设备是否正在连接
 }
 
@@ -49,7 +50,7 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		m.Item(locales.Duplicate()).OnClick(func() { act.duplicate(p.ID) })
 		m.Item(locales.DeleteEllipsis()).OnClick(func() { act.remove(p.ID) })
 	})
-	ui.Row().Style(s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 		ui.Text("Mac").Style(
 			s.FontSize(11), s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(2, 6), s.Radius(4),
 		)
@@ -57,6 +58,10 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		ui.Show(func() bool { return act.connecting(p.ID) }, func() {
 			ui.Spinner().Label(locales.Connecting()).Style(s.TextColor(s.RGB(255, 255, 255)))
 		})
+		ui.Button(locales.TransferFiles).Style(
+			s.FontSize(11), s.TextColor(s.RGB(255, 255, 255)),
+			s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(4, 8), s.Radius(4),
+		).OnClick(func() { act.transfer(p.ID) })
 	})
 	ui.Column().Children(func() {
 		ui.Text(p.Title()).Style(s.FontWeight(s.Bold), s.NoWrap(true), s.Ellipsis("…"))
@@ -145,13 +150,14 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 
 // askForm 是连接时询问密码的对话框状态。
 type askForm struct {
-	p    profiles.Profile
-	pw   *ui.Signal[string]
-	save *ui.Signal[bool]
+	p        profiles.Profile
+	transfer bool
+	pw       *ui.Signal[string]
+	save     *ui.Signal[bool]
 }
 
-func newAskForm(p profiles.Profile) *askForm {
-	return &askForm{p: p, pw: ui.NewSignal(""), save: ui.NewSignal(p.SavePassword)}
+func newAskForm(p profiles.Profile, transfer bool) *askForm {
+	return &askForm{p: p, transfer: transfer, pw: ui.NewSignal(""), save: ui.NewSignal(p.SavePassword)}
 }
 
 // askDialog 构建输入密码对话框的内容。

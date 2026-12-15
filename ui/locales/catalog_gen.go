@@ -1854,6 +1854,40 @@ func (msgs Messages) FileOpenDialogFailed(error string) string {
 	return Catalog.Format(msgs.locale, "fileOpenDialogFailed", map[string]any{"error": error})
 }
 
+// TransferFiles says "Transfer files"
+// in the language the app shows.
+//
+// Button on a saved device card that opens file transfer
+func TransferFiles() string {
+	return i18n.Say(func(l string) string { return In(l).TransferFiles() })
+}
+
+// TransferFiles says "Transfer files"
+// in the language of msgs.
+//
+// Button on a saved device card that opens file transfer
+func (msgs Messages) TransferFiles() string {
+	return Catalog.Format(msgs.locale, "transferFiles", nil)
+}
+
+// HomeTransferBusy says "Close the current file transfer before connecting to a device."
+// in the language the app shows.
+//
+// Home message when an existing file transfer prevents starting another
+// connection
+func HomeTransferBusy() string {
+	return i18n.Say(func(l string) string { return In(l).HomeTransferBusy() })
+}
+
+// HomeTransferBusy says "Close the current file transfer before connecting to a device."
+// in the language of msgs.
+//
+// Home message when an existing file transfer prevents starting another
+// connection
+func (msgs Messages) HomeTransferBusy() string {
+	return Catalog.Format(msgs.locale, "homeTransferBusy", nil)
+}
+
 // FileTransferTitle says "File transfer"
 // in the language the app shows.
 //

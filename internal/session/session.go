@@ -134,10 +134,11 @@ type Update struct {
 // Session 是已建立的屏幕共享会话。ReadUpdate 只能在一个 goroutine 里调用；
 // 发送方法由互斥锁保护，可以从其他 goroutine 调用。
 type Session struct {
-	info ServerInit
-	fbMu sync.RWMutex // 只保护帧缓冲指针的读取和替换，不锁像素解码或网络收发。
-	fb   *image.RGBA
-	br   *bufio.Reader // 记录层之上的读取端
+	noFramebufferRequests bool
+	info                  ServerInit
+	fbMu                  sync.RWMutex // 只保护帧缓冲指针的读取和替换，不锁像素解码或网络收发。
+	fb                    *image.RGBA
+	br                    *bufio.Reader // 记录层之上的读取端
 
 	mu sync.Mutex // 保护 w
 	w  *record.Writer
@@ -205,6 +206,8 @@ type Options struct {
 	Adaptive bool
 	// HighPerformance 为真时协商高性能模式（SetDisplayConfiguration + 1010 编码），与 Adaptive 互斥。
 	HighPerformance bool
+	// NoFramebufferRequests 保留标准握手，但收到布局后不请求画面。
+	NoFramebufferRequests bool
 }
 
 // Connect 完成版本握手、类型 33 认证和会话建立。服务端没提供 33 时返回错误。
@@ -289,11 +292,12 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 		return nil, err
 	}
 	s := &Session{
-		info: info,
-		fb:   image.NewRGBA(image.Rect(0, 0, int(info.Width), int(info.Height))),
-		br:   bufio.NewReader(record.NewReader(plain, key, iv)),
-		w:    record.NewWriter(rw, key, iv),
-		hp:   opts.HighPerformance,
+		noFramebufferRequests: opts.NoFramebufferRequests,
+		info:                  info,
+		fb:                    image.NewRGBA(image.Rect(0, 0, int(info.Width), int(info.Height))),
+		br:                    bufio.NewReader(record.NewReader(plain, key, iv)),
+		w:                     record.NewWriter(rw, key, iv),
+		hp:                    opts.HighPerformance,
 	}
 	if s.hp {
 		// 高性能会话不发 SetPixelFormat，第一个布局到达后才发（见 arm）。
@@ -636,7 +640,7 @@ loop:
 			return err
 		}
 	}
-	if u.Layout != nil {
+	if u.Layout != nil && !s.noFramebufferRequests {
 		return s.arm()
 	}
 	return nil

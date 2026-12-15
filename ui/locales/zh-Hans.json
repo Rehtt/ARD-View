@@ -113,6 +113,8 @@
   "fileCopyStatusError": "Mac 返回错误码 {code, number, ::group-off}",
   "fileCopyInvalidStatus": "Mac 返回的传输状态无效",
   "fileOpenDialogFailed": "打开文件对话框失败：{error}",
+  "transferFiles": "传输文件",
+  "homeTransferBusy": "请关闭当前文件传输后再连接设备。",
   "fileTransferTitle": "文件传输",
   "saveLocation": "保存地址：{path}",
   "transferProgressLabel": "传输进度",

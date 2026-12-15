@@ -103,15 +103,62 @@ type fileTransferView struct {
 	Running     bool   // 是否还在进行
 }
 
-// applyFileTransferView 在主线程更新传输状态：新任务开始和终态时打开弹窗，
-// Running->Running 的进度更新不强制重新打开，尊重用户已经关闭的选择。
-func (a *activeSession) applyFileTransferView(view fileTransferView) {
+// fileTransfers 是桌面和首页共用的传输控制状态，只在主线程访问。
+type fileTransfers struct {
+	remote           Remote
+	files            *fileTransferManager
+	fileTransfer     *ui.Signal[fileTransferView]
+	fileTransferOpen *ui.Signal[bool]
+	downloadOpen     *ui.Signal[bool]
+	downloadPath     *ui.Signal[string]
+	downloadErr      *ui.Signal[string]
+	choosing         *ui.Signal[bool]
+	home             bool
+	closed           bool
+	pending          int // 已入队且主线程还未收到终态的任务数
+}
+
+func newFileTransfers(c *ui.Context, remote Remote, sender fileCopySender, uploadDir string, home bool) *fileTransfers {
+	a := &fileTransfers{
+		remote:       remote,
+		fileTransfer: ui.NewSignal(fileTransferView{}), fileTransferOpen: ui.NewSignal(home),
+		downloadOpen: ui.NewSignal(false), downloadPath: ui.NewSignal(""), downloadErr: ui.NewSignal(""),
+		choosing: ui.NewSignal(false), home: home,
+	}
+	a.files = newFileTransferManager(sender, uploadDir, func(view fileTransferView) {
+		c.Post(func() {
+			if a.closed {
+				return
+			}
+			if !view.Running {
+				a.pending--
+			}
+			a.applyFileTransferView(view)
+		})
+	})
+	return a
+}
+
+func (a *fileTransfers) close() {
+	a.closed = true
+	a.files.close()
+	a.fileTransferOpen.Set(false)
+	a.downloadOpen.Set(false)
+}
+
+func (a *fileTransfers) enqueue(job fileTransferJob) {
+	a.pending++
+	a.files.enqueue(job)
+}
+
+// 首页弹窗已经在认证后打开，传输中的更新只刷新状态。桌面弹窗也会在任务开始时打开。
+func (a *fileTransfers) applyFileTransferView(view fileTransferView) {
 	if a.closed {
 		return
 	}
 	prev := a.fileTransfer.Peek()
 	a.fileTransfer.Set(view)
-	if !view.Running || !prev.Running {
+	if !view.Running || (!a.home && !prev.Running) {
 		a.fileTransferOpen.Set(true)
 	}
 }
@@ -644,11 +691,11 @@ func (m *fileTransferManager) download(job fileTransferJob) (fileTransferView, b
 }
 
 // startUpload 在主线程校验整批本地文件并逐文件入队；任一文件校验失败则整批拒绝。
-func (a *activeSession) startUpload(paths []string) {
+func (a *fileTransfers) startUpload(paths []string) {
 	if a.closed || len(paths) == 0 {
 		return
 	}
-	if _, ok := fileTransferSupported(a.remote); !ok || a.files == nil {
+	if _, ok := fileTransferSupported(a.remote); !ok {
 		a.applyFileTransferView(fileTransferView{Message: locales.FileCopyUnsupported()})
 		return
 	}
@@ -680,12 +727,12 @@ func (a *activeSession) startUpload(paths []string) {
 		jobs = append(jobs, fileTransferJob{upload: true, localPath: p, name: name})
 	}
 	for _, job := range jobs {
-		a.files.enqueue(job)
+		a.enqueue(job)
 	}
 }
 
 // startDownload 在主线程把已校验的下载任务入队。
-func (a *activeSession) startDownload(remotePath, dest string) {
+func (a *fileTransfers) startDownload(remotePath, dest string) {
 	if a.closed || dest == "" {
 		return
 	}
@@ -698,7 +745,7 @@ func (a *activeSession) startDownload(remotePath, dest string) {
 		})
 		return
 	}
-	if _, ok := fileTransferSupported(a.remote); !ok || a.files == nil {
+	if _, ok := fileTransferSupported(a.remote); !ok {
 		a.applyFileTransferView(fileTransferView{
 			Name:        base,
 			Destination: dest,
@@ -706,7 +753,7 @@ func (a *activeSession) startDownload(remotePath, dest string) {
 		})
 		return
 	}
-	a.files.enqueue(fileTransferJob{remotePath: remotePath, localPath: dest, name: base})
+	a.enqueue(fileTransferJob{remotePath: remotePath, localPath: dest, name: base})
 }
 
 // bindFileDrop 把画面元素接到拖拽上传：悬停更新提示，放下时在主线程校验并入队。
@@ -731,49 +778,57 @@ func (a *activeSession) fileMenuButton(c *ui.Context) {
 	ui.MenuButton(locales.MenuFile(), func(m *ui.Menu) {
 		m.Item(locales.UploadFiles()).OnClick(func() {
 			a.img.Focus()
-			if a.closed {
-				return
-			}
-			if _, ok := fileTransferSupported(a.remote); !ok {
-				a.applyFileTransferView(fileTransferView{Message: locales.FileCopyUnsupported()})
-				return
-			}
-			go func() {
-				paths, err := openFilesDialog()
-				c.Post(func() {
-					if a.closed {
-						return
-					}
-					if err != nil {
-						a.applyFileTransferView(fileTransferView{Message: locales.FileOpenDialogFailed(err.Error())})
-						return
-					}
-					if len(paths) == 0 {
-						return // 取消不显示错误
-					}
-					a.startUpload(paths)
-				})
-			}()
+			a.chooseUpload(c)
 		})
 		m.Item(locales.DownloadFile()).OnClick(func() {
 			a.img.Focus()
-			if a.closed {
-				return
-			}
-			if _, ok := fileTransferSupported(a.remote); !ok {
-				a.applyFileTransferView(fileTransferView{Message: locales.FileCopyUnsupported()})
-				return
-			}
-			a.downloadPath.Set("")
-			a.downloadErr.Set("")
-			a.downloadOpen.Set(true)
+			a.openDownload()
 		})
 	})
 }
 
+func (a *fileTransfers) chooseUpload(c *ui.Context) {
+	if a.closed || (a.home && a.choosing.Peek()) {
+		return
+	}
+	if _, ok := fileTransferSupported(a.remote); !ok {
+		a.applyFileTransferView(fileTransferView{Message: locales.FileCopyUnsupported()})
+		return
+	}
+	a.choosing.Set(true)
+	choose := openFilesDialog
+	go func() {
+		paths, err := choose()
+		c.Post(func() {
+			if a.closed {
+				return
+			}
+			a.choosing.Set(false)
+			if err != nil {
+				a.applyFileTransferView(fileTransferView{Message: locales.FileOpenDialogFailed(err.Error())})
+				return
+			}
+			a.startUpload(paths)
+		})
+	}()
+}
+
+func (a *fileTransfers) openDownload() {
+	if a.closed || (a.home && a.choosing.Peek()) {
+		return
+	}
+	if _, ok := fileTransferSupported(a.remote); !ok {
+		a.applyFileTransferView(fileTransferView{Message: locales.FileCopyUnsupported()})
+		return
+	}
+	a.downloadPath.Set("")
+	a.downloadErr.Set("")
+	a.downloadOpen.Set(true)
+}
+
 // submitDownload 在下载对话框确认时校验 Mac 路径；合法后关闭对话框并后台选择保存位置。
-func (a *activeSession) submitDownload(c *ui.Context) {
-	if a.closed {
+func (a *fileTransfers) submitDownload(c *ui.Context) {
+	if a.closed || (a.home && a.choosing.Peek()) {
 		return
 	}
 	remotePath := a.downloadPath.Peek()
@@ -784,12 +839,15 @@ func (a *activeSession) submitDownload(c *ui.Context) {
 	}
 	a.downloadErr.Set("")
 	a.downloadOpen.Set(false)
+	a.choosing.Set(true)
+	save := saveFileDialog
 	go func() {
-		dest, err := saveFileDialog(base)
+		dest, err := save(base)
 		c.Post(func() {
 			if a.closed {
 				return
 			}
+			a.choosing.Set(false)
 			if err != nil {
 				a.applyFileTransferView(fileTransferView{
 					Name:    base,
@@ -806,11 +864,18 @@ func (a *activeSession) submitDownload(c *ui.Context) {
 }
 
 // downloadDialog 构建设备会话内的下载对话框：输入并校验 Mac 文件路径。
-func (a *activeSession) downloadDialog(c *ui.Context, panel ui.Element) {
+func (a *fileTransfers) downloadDialog(c *ui.Context, panel ui.Element) {
 	panel.Label(locales.DownloadDialogTitle()).Style(s.Width(420), s.Gap(8))
 	ui.Text(locales.DownloadDialogTitle()).Style(s.FontWeight(s.Bold))
-	ui.TextInput(a.downloadPath).Placeholder(locales.DownloadPathLabel()).
+	a.downloadFields(c)
+}
+
+func (a *fileTransfers) downloadFields(c *ui.Context) {
+	field := ui.TextInput(a.downloadPath).Placeholder(locales.DownloadPathLabel()).
 		OnSubmit(func() { a.submitDownload(c) }).Label(locales.DownloadPathLabel())
+	if a.home {
+		field.Focus()
+	}
 	ui.Show(func() bool { return a.downloadErr.Get() != "" }, func() {
 		ui.Text(a.downloadErr).Style(s.TextColor(s.Palette.Danger))
 	})
@@ -824,9 +889,20 @@ func (a *activeSession) downloadDialog(c *ui.Context, panel ui.Element) {
 }
 
 // fileTransferDialog 构建文件传输进度/结果弹窗：文件名、进度条、状态和保存地址。
-func (a *activeSession) fileTransferDialog(panel ui.Element) {
+func (a *fileTransfers) fileTransferDialog(panel ui.Element) {
 	panel.Label(locales.FileTransferTitle()).Style(s.Width(420), s.Gap(8))
 	ui.Text(locales.FileTransferTitle()).Style(s.FontWeight(s.Bold))
+	a.transferDetails()
+	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+		a.closeButton()
+	})
+}
+
+func (a *fileTransfers) closeButton() {
+	ui.Button(locales.Close()).OnClick(func() { a.fileTransferOpen.Set(false) })
+}
+
+func (a *fileTransfers) transferDetails() {
 	ui.Show(func() bool { return a.fileTransfer.Get().Name != "" }, func() {
 		ui.Text(func() string { return a.fileTransfer.Get().Name }).Style(s.FontWeight(s.Bold), s.BreakAll(true), s.Width(s.Fill))
 	})
@@ -845,10 +921,5 @@ func (a *activeSession) fileTransferDialog(panel ui.Element) {
 		ui.Text(func() string {
 			return locales.SaveLocation(a.fileTransfer.Get().Destination)
 		}).Style(s.BreakAll(true), s.Width(s.Fill))
-	})
-	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-		ui.Button(locales.Close()).OnClick(func() {
-			a.fileTransferOpen.Set(false)
-		})
 	})
 }

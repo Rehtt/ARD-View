@@ -782,6 +782,14 @@
       }
     }
   },
+  "transferFiles": "Transfer files",
+  "@transferFiles": {
+    "description": "Button on a saved device card that opens file transfer"
+  },
+  "homeTransferBusy": "Close the current file transfer before connecting to a device.",
+  "@homeTransferBusy": {
+    "description": "Home message when an existing file transfer prevents starting another connection"
+  },
   "fileTransferTitle": "File transfer",
   "@fileTransferTitle": {
     "description": "Title of the file transfer progress dialog."
