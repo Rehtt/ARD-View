@@ -406,7 +406,8 @@ func setupWith(t *testing.T, st *fakeStore) (tt *ui.Tester, dialed chan dialCall
 	oldMem := memoryUsage
 	memoryUsage = func() uint64 { return 12*1024*1024 + 512*1024 }
 	t.Cleanup(func() { memoryUsage = oldMem })
-	tt = ui.NewTester(App(dial, st), 480, 640)
+	// 与应用默认窗口一致；窄窗口下顶栏按钮会把"断开"挤出窗口。
+	tt = ui.NewTester(App(dial, st), 960, 640)
 	return tt, dialed, reply
 }
 
@@ -902,10 +903,14 @@ func TestClickButtons(t *testing.T) {
 func TestDragSendsMovesWithMask(t *testing.T) {
 	tt, r := connectOK(t)
 	box := withFrame(t, tt, r, 200, 100)
-	// 窗口 480 宽，缩放 2.4：24 DIP 是 10 个像素。起点是帧缓冲 (100,50)，终点 (120,60)。
+	// 起点是帧缓冲 (100,50)，终点 (120,60)；按框算出缩放，再换算成 DIP 偏移。
+	scale := box.W / 200
+	if s := box.H / 100; s < scale {
+		scale = s
+	}
 	from := box.Center()
-	mid := ui.Point{X: from.X + 24, Y: from.Y + 12}
-	to := ui.Point{X: from.X + 48, Y: from.Y + 24}
+	mid := ui.Point{X: from.X + 10*scale, Y: from.Y + 5*scale}
+	to := ui.Point{X: from.X + 20*scale, Y: from.Y + 10*scale}
 	tt.PressButton(from, 0, 1)
 	tt.MoveTo(mid)
 	tt.MoveTo(to)
