@@ -889,11 +889,13 @@ func (a *fileTransfers) downloadFields(c *ui.Context) {
 }
 
 // fileTransferDialog 构建文件传输进度/结果弹窗：文件名、进度条、状态和保存地址。
-func (a *fileTransfers) fileTransferDialog(panel ui.Element) {
+func (a *fileTransfers) fileTransferDialog(c *ui.Context, panel ui.Element) {
 	panel.Label(locales.FileTransferTitle()).Style(s.Width(420), s.Gap(8))
 	ui.Text(locales.FileTransferTitle()).Style(s.FontWeight(s.Bold))
 	a.transferDetails()
 	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+		ui.Button(locales.UploadFiles()).Disabled(a.choosing).OnClick(func() { a.chooseUpload(c) })
+		ui.Button(locales.DownloadFile()).OnClick(func() { a.fileTransferOpen.Set(false); a.openDownload() })
 		a.closeButton()
 	})
 }

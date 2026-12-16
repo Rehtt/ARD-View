@@ -383,7 +383,7 @@ func (f *fakeStore) delCalls() []string {
 }
 
 // untilSaved 等最近一次保存的数据满足 cond，返回该数据。
-func untilSaved(t *testing.T, tt *ui.Tester, st *fakeStore, what string, cond func(profiles.Data) bool) profiles.Data {
+func untilSaved(t *testing.T, tt *appTester, st *fakeStore, what string, cond func(profiles.Data) bool) profiles.Data {
 	t.Helper()
 	var got profiles.Data
 	until(t, tt, what, func() bool {
@@ -395,7 +395,7 @@ func untilSaved(t *testing.T, tt *ui.Tester, st *fakeStore, what string, cond fu
 }
 
 // setupWith 创建带假 Dialer 和给定 Store 的测试器。dialed 收到每次拨号的参数，reply 决定返回值。
-func setupWith(t *testing.T, st *fakeStore) (tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error)) {
+func setupWith(t *testing.T, st *fakeStore) (tt *appTester, dialed chan dialCall, reply chan func() (Remote, error)) {
 	t.Helper()
 	dialed = make(chan dialCall, 4)
 	reply = make(chan func() (Remote, error), 4)
@@ -407,18 +407,18 @@ func setupWith(t *testing.T, st *fakeStore) (tt *ui.Tester, dialed chan dialCall
 	memoryUsage = func() uint64 { return 12*1024*1024 + 512*1024 }
 	t.Cleanup(func() { memoryUsage = oldMem })
 	// 与应用默认窗口一致；窄窗口下顶栏按钮会把"断开"挤出窗口。
-	tt = ui.NewTester(App(dial, st), 960, 640)
+	tt = newAppTester(dial, st)
 	return tt, dialed, reply
 }
 
 // setup 创建带一台预置设备（mac.local，已保存密码）的测试器。
-func setup(t *testing.T) (tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error)) {
+func setup(t *testing.T) (tt *appTester, dialed chan dialCall, reply chan func() (Remote, error)) {
 	t.Helper()
 	return setupWith(t, newFakeStore(devProfile()))
 }
 
 // until 反复运行帧并让出 CPU，直到 cond 为真；后台 goroutine 的回调通过 Post 在 Frame 中运行。
-func until(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
+func until(t *testing.T, tt *appTester, what string, cond func() bool) {
 	t.Helper()
 	for i := 0; i < 200000; i++ {
 		tt.Frame()
@@ -431,7 +431,7 @@ func until(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
 }
 
 // waitDial 运行帧直到收到一次拨号。
-func waitDial(t *testing.T, tt *ui.Tester, dialed chan dialCall) dialCall {
+func waitDial(t *testing.T, tt *appTester, dialed chan dialCall) dialCall {
 	t.Helper()
 	for i := 0; i < 200000; i++ {
 		tt.Frame()
@@ -447,7 +447,7 @@ func waitDial(t *testing.T, tt *ui.Tester, dialed chan dialCall) dialCall {
 }
 
 // doubleClick 双击标题为 title 的卡片。
-func doubleClick(t *testing.T, tt *ui.Tester, title string) {
+func doubleClick(t *testing.T, tt *appTester, title string) {
 	t.Helper()
 	r, ok := tt.Find(title)
 	if !ok {
@@ -459,7 +459,7 @@ func doubleClick(t *testing.T, tt *ui.Tester, title string) {
 }
 
 // menuPick 右键点卡片并选菜单项。
-func menuPick(t *testing.T, tt *ui.Tester, title string, path ...string) {
+func menuPick(t *testing.T, tt *appTester, title string, path ...string) {
 	t.Helper()
 	if err := tt.RightClick(title); err != nil {
 		t.Fatal(err)
@@ -470,7 +470,7 @@ func menuPick(t *testing.T, tt *ui.Tester, title string, path ...string) {
 }
 
 // connectCard 双击卡片并让假 Dialer 返回新的假 Remote，等到会话视图出现。
-func connectCard(t *testing.T, tt *ui.Tester, dialed chan dialCall, reply chan func() (Remote, error), title string) (*fakeRemote, dialCall) {
+func connectCard(t *testing.T, tt *appTester, dialed chan dialCall, reply chan func() (Remote, error), title string) (*fakeRemote, dialCall) {
 	t.Helper()
 	r := newFakeRemote()
 	reply <- func() (Remote, error) { return r, nil }
@@ -480,7 +480,7 @@ func connectCard(t *testing.T, tt *ui.Tester, dialed chan dialCall, reply chan f
 	return r, got
 }
 
-func typeInto(t *testing.T, tt *ui.Tester, label, text string) {
+func typeInto(t *testing.T, tt *appTester, label, text string) {
 	t.Helper()
 	if err := tt.Focus(label); err != nil {
 		t.Fatal(err)
@@ -488,7 +488,7 @@ func typeInto(t *testing.T, tt *ui.Tester, label, text string) {
 	tt.Type(text)
 }
 
-func connectOK(t *testing.T) (*ui.Tester, *fakeRemote) {
+func connectOK(t *testing.T) (*appTester, *fakeRemote) {
 	t.Helper()
 	tt, dialed, reply := setup(t)
 	r, _ := connectCard(t, tt, dialed, reply, "mac.local")
@@ -513,7 +513,7 @@ func TestEmptyListShowsHint(t *testing.T) {
 }
 
 // clearField 清空文本框。
-func clearField(t *testing.T, tt *ui.Tester, label string) {
+func clearField(t *testing.T, tt *appTester, label string) {
 	t.Helper()
 	if err := tt.Focus(label); err != nil {
 		t.Fatal(err)
@@ -572,7 +572,7 @@ func TestEditValidation(t *testing.T) {
 	}
 }
 
-func hasPrefix(tt *ui.Tester, prefix string) bool {
+func hasPrefix(tt *appTester, prefix string) bool {
 	for _, s := range tt.Texts() {
 		if strings.HasPrefix(s, prefix) {
 			return true
@@ -587,7 +587,7 @@ func TestConnectShowsSession(t *testing.T) {
 	if got != (dialCall{"mac.local", "alice", testPW, 5900, false, false, false}) {
 		t.Fatalf("拨号参数 %+v", got)
 	}
-	if !tt.HasText("测试Mac") {
+	if !tt.HasText("mac.local") {
 		t.Fatalf("应显示会话视图，实际：%q", tt.Texts())
 	}
 	for i := 0; i < 20; i++ {
@@ -636,7 +636,7 @@ func TestDialError(t *testing.T) {
 	reply <- func() (Remote, error) { return nil, errors.New("boom") }
 	doubleClick(t, tt, "mac.local")
 	waitDial(t, tt, dialed)
-	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：boom") })
+	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：mac.local · boom") })
 	for _, s := range tt.Texts() {
 		if strings.Contains(s, testPW) {
 			t.Fatalf("页面文字含密码：%q", s)
@@ -655,7 +655,7 @@ func TestConnectingShown(t *testing.T) {
 		t.Fatal("拨号期间应显示旋转指示")
 	}
 	reply <- func() (Remote, error) { return nil, errors.New("x") }
-	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：x") })
+	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：mac.local · x") })
 	if _, ok := tt.Find("连接中"); ok {
 		t.Fatal("失败后不应再显示旋转指示")
 	}
@@ -705,7 +705,7 @@ func TestInputWriteFailureShowsCause(t *testing.T) {
 	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
 	box := withFrame(t, tt, r, 80, 60)
 	tt.Wheel(box.Center(), 0, 40, false, 0)
-	until(t, tt, "原始输入错误", func() bool { return tt.HasExactText("连接已断开：滚轮写入失败") })
+	until(t, tt, "原始输入错误", func() bool { return tt.HasExactText("连接已断开：mac.local · 滚轮写入失败") })
 	if !tt.HasExactText("保存的设备") || r.closes.Load() != 1 {
 		t.Fatalf("断开后页面 %q，Close 调用 %d 次", tt.Texts(), r.closes.Load())
 	}
@@ -736,34 +736,34 @@ func TestSessionStats(t *testing.T) {
 		}
 		tt.Advance(remaining)
 	}
-	checkHeader("测试Mac 8×6")
+	checkHeader("mac.local 8×6")
 	tt.Advance(900 * time.Millisecond)
 	if tt.HasText("帧/秒") {
 		t.Fatalf("首秒内不应有帧率，实际：%q", tt.Texts())
 	}
 	nextTick()
-	checkHeader("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 -- · 时长 00:01 · 内存 12.5 MB")
+	checkHeader("mac.local 8×6 · 0 帧/秒 · 延迟 -- · 网速 -- · 时长 00:01 · 内存 12.5 MB")
 
 	remote.setRTT(3400*time.Microsecond, true)
 	for width := 16; width <= 18; width++ {
 		withFrame(t, tt, remote, width, 12)
 	}
 	nextTick()
-	checkHeader("测试Mac 18×12 · 3 帧/秒 · 延迟 3 ms · 网速 -- · 时长 00:02 · 内存 12.5 MB")
+	checkHeader("mac.local 18×12 · 3 帧/秒 · 延迟 3 ms · 网速 -- · 时长 00:02 · 内存 12.5 MB")
 
 	remote.setRTT(500*time.Microsecond, true)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 <1 ms · 网速 -- · 时长 00:03 · 内存 12.5 MB")
+	checkHeader("mac.local 18×12 · 0 帧/秒 · 延迟 <1 ms · 网速 -- · 时长 00:03 · 内存 12.5 MB")
 	remote.setRTT(3500*time.Microsecond, true)
 	// 在主线程取帧前连续发布两次，只有最后一次会交给 Bitmap.Update。
 	update := session.Update{Rects: []image.Rectangle{remote.fb.Rect}}
 	remote.updates <- update
 	sendUpdate(tt, remote, update)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 1 帧/秒 · 延迟 4 ms · 网速 -- · 时长 00:04 · 内存 12.5 MB")
+	checkHeader("mac.local 18×12 · 1 帧/秒 · 延迟 4 ms · 网速 -- · 时长 00:04 · 内存 12.5 MB")
 	remote.setRTT(0, false)
 	nextTick()
-	checkHeader("测试Mac 18×12 · 0 帧/秒 · 延迟 -- · 网速 -- · 时长 00:05 · 内存 12.5 MB")
+	checkHeader("mac.local 18×12 · 0 帧/秒 · 延迟 -- · 网速 -- · 时长 00:05 · 内存 12.5 MB")
 
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
@@ -774,7 +774,7 @@ func TestSessionStats(t *testing.T) {
 }
 
 // withFrame 连接后让假 Remote 送来一帧 w×h，等顶栏显示该尺寸，返回图像元素的框。
-func withFrame(t *testing.T, tt *ui.Tester, r *fakeRemote, w, h int) ui.Rect {
+func withFrame(t *testing.T, tt *appTester, r *fakeRemote, w, h int) ui.Rect {
 	t.Helper()
 	r.fb = image.NewRGBA(image.Rect(0, 0, w, h))
 	sendUpdate(tt, r, session.Update{Resized: true, Rects: []image.Rectangle{r.fb.Rect}})
@@ -789,13 +789,13 @@ func withFrame(t *testing.T, tt *ui.Tester, r *fakeRemote, w, h int) ui.Rect {
 }
 
 // 下一次 ReadUpdate 接到空更新时，前一次更新的主线程回调已经入队。
-func sendUpdate(tt *ui.Tester, remote *fakeRemote, update session.Update) {
+func sendUpdate(tt *appTester, remote *fakeRemote, update session.Update) {
 	remote.updates <- update
 	remote.updates <- session.Update{}
 	tt.Frame()
 }
 
-func checkCursor(t *testing.T, tt *ui.Tester, want ui.Rect) {
+func checkCursor(t *testing.T, tt *appTester, want ui.Rect) {
 	t.Helper()
 	got, found := tt.Find("远程光标")
 	visible := want.W > 0
@@ -876,7 +876,7 @@ func TestCursorBeforeFrame(t *testing.T) {
 }
 
 // waitEvents 反复运行帧，直到假 Remote 收到 n 个事件（发送在独立 goroutine）。
-func waitEvents(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []sentEvent {
+func waitEvents(t *testing.T, tt *appTester, r *fakeRemote, n int) []sentEvent {
 	t.Helper()
 	until(t, tt, "发送事件", func() bool { return len(r.events()) >= n })
 	return r.events()
@@ -1093,14 +1093,14 @@ func TestClickBeforeFirstFrameIgnored(t *testing.T) {
 // 在真实 Windows 后端里 Code 是由扫描码填充的，所以这里不能用前几个。
 
 // waitKeys 反复运行帧，直到假 Remote 收到 n 个键盘调用。
-func waitKeys(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []keyCall {
+func waitKeys(t *testing.T, tt *appTester, r *fakeRemote, n int) []keyCall {
 	t.Helper()
 	until(t, tt, "发送键盘事件", func() bool { return len(r.keyCalls()) >= n })
 	return r.keyCalls()
 }
 
 // settleKeys 让发送 goroutine 有机会发完已入队的事件，再返回已发送的键盘调用。
-func settleKeys(tt *ui.Tester, r *fakeRemote) []keyCall {
+func settleKeys(tt *appTester, r *fakeRemote) []keyCall {
 	for i := 0; i < 2000; i++ {
 		tt.Frame()
 		runtime.Gosched()
@@ -1181,7 +1181,7 @@ func TestNoShiftStaysLower(t *testing.T) {
 }
 
 func TestCtrlCByPreset(t *testing.T) {
-	ctrlC := func(tt *ui.Tester) {
+	ctrlC := func(tt *appTester) {
 		tt.CodeDown(ui.Ctrl, ui.CodeControlLeft)
 		tt.CodeDown(ui.Ctrl, ui.CodeKeyC)
 		tt.CodeUp(ui.Ctrl, ui.CodeKeyC)
@@ -1285,7 +1285,7 @@ func TestWindowInactiveReleasesAll(t *testing.T) {
 }
 
 // 菜单项的勾选状态，按标签。
-func menuChecked(t *testing.T, tt *ui.Tester) map[string]bool {
+func menuChecked(t *testing.T, tt *appTester) map[string]bool {
 	t.Helper()
 	m := tt.SystemMenu()
 	if m == nil {
@@ -1321,15 +1321,15 @@ func TestSessionSpeedAndToggles(t *testing.T) {
 	tt.Advance(900 * time.Millisecond) // 与 TestSessionStats 一致，先越过初始的其它定时器
 	add(500)
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 500 B/s · 时长 00:01 · 内存 12.5 MB")
+	check("mac.local 8×6 · 0 帧/秒 · 延迟 -- · 网速 500 B/s · 时长 00:01 · 内存 12.5 MB")
 	add(1536)
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 1.5 KB/s · 时长 00:02 · 内存 12.5 MB")
+	check("mac.local 8×6 · 0 帧/秒 · 延迟 -- · 网速 1.5 KB/s · 时长 00:02 · 内存 12.5 MB")
 	add(3 * 1024 * 1024)
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 3.0 MB/s · 时长 00:03 · 内存 12.5 MB")
+	check("mac.local 8×6 · 0 帧/秒 · 延迟 -- · 网速 3.0 MB/s · 时长 00:03 · 内存 12.5 MB")
 	nextTick()
-	check("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 0 B/s · 时长 00:04 · 内存 12.5 MB")
+	check("mac.local 8×6 · 0 帧/秒 · 延迟 -- · 网速 0 B/s · 时长 00:04 · 内存 12.5 MB")
 
 	const mem = " · 内存 12.5 MB"
 	toggle := func(label string, wantChecked map[string]bool) {
@@ -1351,12 +1351,12 @@ func TestSessionSpeedAndToggles(t *testing.T) {
 		}
 	}
 	toggle("帧率", map[string]bool{"帧率": true, "延迟": true, "网速": true, "时长": true, "内存": true})
-	check("测试Mac 8×6 · 延迟 -- · 网速 0 B/s · 时长 00:04" + mem)
+	check("mac.local 8×6 · 延迟 -- · 网速 0 B/s · 时长 00:04" + mem)
 	toggle("延迟", map[string]bool{"帧率": false, "延迟": true, "网速": true})
 	toggle("网速", map[string]bool{"帧率": false, "延迟": false, "网速": true})
-	check("测试Mac 8×6 · 时长 00:04" + mem)
+	check("mac.local 8×6 · 时长 00:04" + mem)
 	toggle("网速", map[string]bool{"帧率": false, "延迟": false, "网速": false})
-	check("测试Mac 8×6 · 网速 0 B/s · 时长 00:04" + mem)
+	check("mac.local 8×6 · 网速 0 B/s · 时长 00:04" + mem)
 
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
@@ -1386,7 +1386,7 @@ func TestStatsTogglesSurviveReconnect(t *testing.T) {
 	}
 	connect()
 	tt.Advance(time.Second)
-	if !tt.HasExactText("测试Mac 8×6 · 延迟 -- · 网速 -- · 时长 00:01 · 内存 12.5 MB") || tt.HasText("帧/秒") {
+	if !tt.HasExactText("mac.local 8×6 · 延迟 -- · 网速 -- · 时长 00:01 · 内存 12.5 MB") || tt.HasText("帧/秒") {
 		t.Fatalf("开关应保持，实际：%q", tt.Texts())
 	}
 }
@@ -1394,7 +1394,7 @@ func TestStatsTogglesSurviveReconnect(t *testing.T) {
 func ptr(s string) *string { return &s }
 
 // connectClip 先设本地剪贴板为 clip 再连接。
-func connectClip(t *testing.T, clip string) (*ui.Tester, *fakeRemote) {
+func connectClip(t *testing.T, clip string) (*appTester, *fakeRemote) {
 	t.Helper()
 	tt, dialed, reply := setup(t)
 	tt.SetClipboard(clip)
@@ -1402,7 +1402,7 @@ func connectClip(t *testing.T, clip string) (*ui.Tester, *fakeRemote) {
 	return tt, r
 }
 
-func waitClips(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...string) {
+func waitClips(t *testing.T, tt *appTester, r *fakeRemote, want ...string) {
 	t.Helper()
 	until(t, tt, "剪贴板发送", func() bool { return len(r.sentContents()) >= len(want) })
 	if got := r.sentClips(t); !slices.Equal(got, want) {
@@ -1411,13 +1411,13 @@ func waitClips(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...string) {
 }
 
 // reactivate 让窗口失活再激活。
-func reactivate(tt *ui.Tester) {
+func reactivate(tt *appTester) {
 	tt.SetWindowActive(false)
 	tt.SetWindowActive(true)
 }
 
 // syncPoint 发出一条一定会发送的文本并等它到达，证明之前的请求都已处理。
-func syncPoint(t *testing.T, tt *ui.Tester, r *fakeRemote, text string, want []string) {
+func syncPoint(t *testing.T, tt *appTester, r *fakeRemote, text string, want []string) {
 	t.Helper()
 	tt.SetWindowActive(false)
 	tt.SetClipboard(text)
@@ -1546,11 +1546,11 @@ func (h *hookFake) install(t *testing.T, foreground bool) {
 		h.installs++
 		return func() { h.uninstalls++ }, nil
 	}
-	ourWindowForeground = func() bool { return foreground }
+	ourWindowForeground = func(uintptr) bool { return foreground }
 	t.Cleanup(func() { installSystemKeys, ourWindowForeground = oldInstall, oldFg })
 }
 
-func toggleSystemKeys(t *testing.T, tt *ui.Tester) {
+func toggleSystemKeys(t *testing.T, tt *appTester) {
 	t.Helper()
 	if err := tt.Click("输入"); err != nil {
 		t.Fatal(err)
@@ -1716,13 +1716,13 @@ func TestAdaptiveQualityFromProfile(t *testing.T) {
 }
 
 // waitScales 等发送 goroutine 把调用累计到 n 条，返回全部记录。
-func waitScales(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []float64 {
+func waitScales(t *testing.T, tt *appTester, r *fakeRemote, n int) []float64 {
 	t.Helper()
 	until(t, tt, fmt.Sprintf("收到 %d 条缩放请求", n), func() bool { return len(r.scaleCalls()) >= n })
 	return r.scaleCalls()
 }
 
-func chooseScale(t *testing.T, tt *ui.Tester, label string, want map[string]bool) {
+func chooseScale(t *testing.T, tt *appTester, label string, want map[string]bool) {
 	t.Helper()
 	if err := tt.Click("缩放"); err != nil {
 		t.Fatal(err)
@@ -1761,7 +1761,7 @@ func TestScaleFixedChoices(t *testing.T) {
 func TestScaleFitWindow(t *testing.T) {
 	old := windowDPIScale
 	dpi := 1.0
-	windowDPIScale = func() float64 { return dpi }
+	windowDPIScale = func(uintptr) float64 { return dpi }
 	defer func() { windowDPIScale = old }()
 	tt, r := connectOK(t)
 	defer tt.Close()
@@ -1872,7 +1872,7 @@ func twoDisplays(current uint32) *session.Layout {
 }
 
 // displayItems 打开显示器菜单，返回项的标签和勾选状态（菜单保持打开）。
-func displayItems(t *testing.T, tt *ui.Tester) (labels []string, checked []bool) {
+func displayItems(t *testing.T, tt *appTester) (labels []string, checked []bool) {
 	t.Helper()
 	if err := tt.Click("显示器"); err != nil {
 		t.Fatal(err)
@@ -1971,7 +1971,7 @@ func TestDisplaySelect(t *testing.T) {
 // 选了适应窗口后换屏：新布局和新帧到达后重新计算并请求缩放。
 func TestDisplaySwitchRefits(t *testing.T) {
 	old := windowDPIScale
-	windowDPIScale = func() float64 { return 1 }
+	windowDPIScale = func(uintptr) float64 { return 1 }
 	defer func() { windowDPIScale = old }()
 	tt, r := connectOK(t)
 	defer tt.Close()
@@ -1997,7 +1997,7 @@ func TestDisplaySwitchRefits(t *testing.T) {
 // ---- 设备列表、对话框、存储 ----
 
 // addDevice 点 + 填表并保存。
-func addDevice(t *testing.T, tt *ui.Tester, name, host, user, pw string, savePw bool) {
+func addDevice(t *testing.T, tt *appTester, name, host, user, pw string, savePw bool) {
 	t.Helper()
 	if err := tt.Click("添加设备"); err != nil {
 		t.Fatal(err)
@@ -2281,7 +2281,7 @@ func TestAskPasswordFailureDoesNotSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitDial(t, tt, dialed)
-	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：boom") })
+	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：b.local · boom") })
 	for _, s := range tt.Texts() {
 		if strings.Contains(s, "typed-pw") {
 			t.Fatalf("页面文字含密码：%q", s)
@@ -2397,7 +2397,7 @@ func TestSettingsInitialFromStore(t *testing.T) {
 	tt, dialed, reply := setupWith(t, st)
 	connectCard(t, tt, dialed, reply, "mac.local")
 	tt.Advance(time.Second)
-	if !tt.HasExactText("测试Mac 8×6 · 延迟 --") {
+	if !tt.HasExactText("mac.local 8×6 · 延迟 --") {
 		t.Fatalf("应只显示延迟，实际：%q", tt.Texts())
 	}
 }
@@ -2406,7 +2406,7 @@ func TestSystemKeysToggleSavedAndRestored(t *testing.T) {
 	var h hookFake
 	h.install(t, true)
 	st := newFakeStore(devProfile())
-	tt, r := func() (*ui.Tester, *fakeRemote) {
+	tt, r := func() (*appTester, *fakeRemote) {
 		tt, dialed, reply := setupWith(t, st)
 		r, _ := connectCard(t, tt, dialed, reply, "mac.local")
 		return tt, r
@@ -2587,13 +2587,13 @@ func TestDurationMemoryToggles(t *testing.T) {
 	tt2, dialed2, reply2 := setupWith(t, st2)
 	connectCard(t, tt2, dialed2, reply2, "mac.local")
 	tt2.Advance(time.Second)
-	if !tt2.HasExactText("测试Mac 8×6 · 0 帧/秒 · 延迟 -- · 网速 --") {
+	if !tt2.HasExactText("mac.local 8×6 · 0 帧/秒 · 延迟 -- · 网速 --") {
 		t.Fatalf("实际：%q", tt2.Texts())
 	}
 }
 
 // presetKeysSetup 连接并返回测试器和存储，用于预设与系统键联动的测试。
-func presetKeysSetup(t *testing.T) (*ui.Tester, *fakeStore, *fakeRemote) {
+func presetKeysSetup(t *testing.T) (*appTester, *fakeStore, *fakeRemote) {
 	t.Helper()
 	st := newFakeStore(devProfile())
 	tt, dialed, reply := setupWith(t, st)
@@ -2602,7 +2602,7 @@ func presetKeysSetup(t *testing.T) (*ui.Tester, *fakeStore, *fakeRemote) {
 	return tt, st, r
 }
 
-func clickPreset(t *testing.T, tt *ui.Tester, label string) {
+func clickPreset(t *testing.T, tt *appTester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
 		t.Fatal(err)
@@ -2610,7 +2610,7 @@ func clickPreset(t *testing.T, tt *ui.Tester, label string) {
 }
 
 // keysChecked 打开“输入”菜单读取系统键转发的勾选状态，再按 Escape 收起菜单。
-func keysChecked(t *testing.T, tt *ui.Tester) bool {
+func keysChecked(t *testing.T, tt *appTester) bool {
 	t.Helper()
 	if err := tt.Click("输入"); err != nil {
 		t.Fatal(err)
@@ -2620,7 +2620,7 @@ func keysChecked(t *testing.T, tt *ui.Tester) bool {
 	return on
 }
 
-func savedKeys(t *testing.T, tt *ui.Tester, st *fakeStore, want bool) {
+func savedKeys(t *testing.T, tt *appTester, st *fakeStore, want bool) {
 	t.Helper()
 	untilSaved(t, tt, st, "保存系统键", func(d profiles.Data) bool { return d.Settings.SystemKeys == want })
 }
@@ -2739,7 +2739,7 @@ func pngData(text string, img []byte) transfer.Data {
 }
 
 // localClipPNG 读 Tester 剪贴板里的 PNG，没有时返回 nil。
-func localClipPNG(tt *ui.Tester) []byte {
+func localClipPNG(tt *appTester) []byte {
 	b, err := tt.ClipboardData().Read(transfer.PNG)
 	if err != nil {
 		return nil
@@ -2748,7 +2748,7 @@ func localClipPNG(tt *ui.Tester) []byte {
 }
 
 // waitContents 等发出的内容达到 want 的数量并逐项比较。
-func waitContents(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...session.PasteboardContent) {
+func waitContents(t *testing.T, tt *appTester, r *fakeRemote, want ...session.PasteboardContent) {
 	t.Helper()
 	until(t, tt, "剪贴板发送", func() bool { return len(r.sentContents()) >= len(want) })
 	got := r.sentContents()
@@ -2764,7 +2764,7 @@ func waitContents(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...session.Pa
 }
 
 // syncPointContents 发出一条一定会发送的文本，证明之前的请求都已处理，并核对全部发出内容。
-func syncPointContents(t *testing.T, tt *ui.Tester, r *fakeRemote, want ...session.PasteboardContent) {
+func syncPointContents(t *testing.T, tt *appTester, r *fakeRemote, want ...session.PasteboardContent) {
 	t.Helper()
 	tt.SetWindowActive(false)
 	tt.SetClipboard("同步点")
@@ -2878,7 +2878,7 @@ func TestClipboardPNGLoop(t *testing.T) {
 }
 
 // clipMenu 打开“输入 > 剪贴板”子菜单，返回两项的勾选状态，然后收起菜单。
-func clipMenu(t *testing.T, tt *ui.Tester) (toMac, fromMac bool) {
+func clipMenu(t *testing.T, tt *appTester) (toMac, fromMac bool) {
 	t.Helper()
 	if err := tt.Click("输入"); err != nil {
 		t.Fatal(err)
@@ -2907,7 +2907,7 @@ func clipMenu(t *testing.T, tt *ui.Tester) (toMac, fromMac bool) {
 }
 
 // clickClip 点“输入 > 剪贴板”里的一项。
-func clickClip(t *testing.T, tt *ui.Tester, item string) {
+func clickClip(t *testing.T, tt *appTester, item string) {
 	t.Helper()
 	if err := tt.Click("输入"); err != nil {
 		t.Fatal(err)

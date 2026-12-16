@@ -9,7 +9,6 @@ import (
 
 	"github.com/Rehtt/ard-view/internal/audioout"
 	"github.com/Rehtt/ard-view/internal/hpstream"
-	"github.com/egoist/mygo/ui"
 )
 
 // audioRemote 在 hpRemote 之上再实现 audioSource；Close 与真实 Conn 一致，会关闭 Audio channel。
@@ -94,7 +93,7 @@ func useAudio(t *testing.T) *audioEnv {
 	return e
 }
 
-func connectAudio(t *testing.T) (*ui.Tester, *audioRemote) {
+func connectAudio(t *testing.T) (*appTester, *audioRemote) {
 	t.Helper()
 	useDecoder(t, &fakeDecoder{w: 64, h: 48}, nil)
 	tt, dialed, reply := setupWith(t, newFakeStore(hpProfile()))

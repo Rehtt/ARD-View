@@ -8,14 +8,14 @@ import (
 	"time"
 )
 
-func clickViewControl(t *testing.T, tt *ui.Tester, name string) {
+func clickViewControl(t *testing.T, tt *appTester, name string) {
 	t.Helper()
 	if err := tt.Click(name); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func enterViewMode(t *testing.T, tt *ui.Tester, mode string) {
+func enterViewMode(t *testing.T, tt *appTester, mode string) {
 	t.Helper()
 	clickViewControl(t, tt, "视图")
 	if !menuChecked(t, tt)["普通窗口"] {
@@ -30,7 +30,7 @@ func enterViewMode(t *testing.T, tt *ui.Tester, mode string) {
 	}
 }
 
-func revealViewBar(t *testing.T, tt *ui.Tester) {
+func revealViewBar(t *testing.T, tt *appTester) {
 	t.Helper()
 	tt.MoveTo(ui.Point{X: 200, Y: 3})
 	tt.Advance(200 * time.Millisecond)
@@ -50,7 +50,7 @@ func TestSessionViewModes(t *testing.T) {
 			prev := setNativeFullscreen
 			setNativeFullscreen = func(on bool) { native = append(native, on) }
 			defer func() { setNativeFullscreen = prev }()
-			var tt *ui.Tester
+			var tt *appTester
 			if hp {
 				tt, _, _ = connectHP(t, &fakeDecoder{w: 64, h: 48})
 			} else {

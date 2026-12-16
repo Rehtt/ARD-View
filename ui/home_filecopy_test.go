@@ -14,14 +14,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func clickHomeTransferControl(t *testing.T, tt *ui.Tester, name string) {
+func clickHomeTransferControl(t *testing.T, tt *appTester, name string) {
 	t.Helper()
 	if err := tt.Click(name); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func homeTransferButton(t *testing.T, tt *ui.Tester, index int) ui.Point {
+func homeTransferButton(t *testing.T, tt *appTester, index int) ui.Point {
 	t.Helper()
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleButton && info.Name == locales.TransferFiles() && !info.Offscreen {
@@ -35,7 +35,7 @@ func homeTransferButton(t *testing.T, tt *ui.Tester, index int) ui.Point {
 	return ui.Point{}
 }
 
-func checkHomeTransfer(t *testing.T, tt *ui.Tester, title string) {
+func checkHomeTransfer(t *testing.T, tt *appTester, title string) {
 	t.Helper()
 	checkTransferDialogOpen(t, tt)
 	if !tt.HasExactText(title) || !tt.HasExactText(locales.SavedDevices()) || tt.HasExactText(locales.Disconnect()) {
@@ -72,7 +72,7 @@ func TestHomeTransferPasswordAndCardActivation(t *testing.T) {
 		}
 		if wantErr != nil {
 			reply <- func() (Remote, error) { return nil, wantErr }
-			until(t, tt, "连接失败", func() bool { return tt.HasExactText(locales.ConnectionFailed(wantErr.Error())) })
+			until(t, tt, "连接失败", func() bool { return tt.HasExactText(locales.ConnectionFailed(p.Title() + " · " + wantErr.Error())) })
 			if tt.HasExactText(locales.FileTransferTitle()) || !tt.HasExactText(locales.NoCredentials()) {
 				t.Fatalf("失败后应留在首页：%q", tt.Texts())
 			}

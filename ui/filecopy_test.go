@@ -115,13 +115,13 @@ func fileCopyStatusResponse(code uint16, name string) session.FileCopyMessage {
 	}
 }
 
-func waitFileCopyCalls(t *testing.T, tt *ui.Tester, r *fakeRemote, n int) []session.FileCopyMessage {
+func waitFileCopyCalls(t *testing.T, tt *appTester, r *fakeRemote, n int) []session.FileCopyMessage {
 	t.Helper()
 	until(t, tt, "0x22 发送", func() bool { return len(r.fileCopyCalls()) >= n })
 	return r.fileCopyCalls()
 }
 
-func frameImage(t *testing.T, tt *ui.Tester, r *fakeRemote) ui.Rect {
+func frameImage(t *testing.T, tt *appTester, r *fakeRemote) ui.Rect {
 	t.Helper()
 	return withFrame(t, tt, r, 200, 100)
 }
@@ -160,11 +160,11 @@ func stubOpenDialog(t *testing.T, paths []string, err error) {
 	t.Cleanup(func() { openFilesDialog = old })
 }
 
-func transferProgress(tt *ui.Tester) (ui.AccessInfo, bool) {
+func transferProgress(tt *appTester) (ui.AccessInfo, bool) {
 	return tt.AccessByRole(ui.RoleProgress, locales.TransferProgressLabel())
 }
 
-func checkTransferProgress(t *testing.T, tt *ui.Tester, want, tol float64) {
+func checkTransferProgress(t *testing.T, tt *appTester, want, tol float64) {
 	t.Helper()
 	info, ok := transferProgress(tt)
 	if !ok {
@@ -175,14 +175,14 @@ func checkTransferProgress(t *testing.T, tt *ui.Tester, want, tol float64) {
 	}
 }
 
-func checkNoTransferProgress(t *testing.T, tt *ui.Tester) {
+func checkNoTransferProgress(t *testing.T, tt *appTester) {
 	t.Helper()
 	if info, ok := transferProgress(tt); ok {
 		t.Fatalf("不应显示传输进度条，实际 Now = %v：%q", info.Now, tt.Texts())
 	}
 }
 
-func closeTransferDialog(t *testing.T, tt *ui.Tester) {
+func closeTransferDialog(t *testing.T, tt *appTester) {
 	t.Helper()
 	if err := tt.Click(locales.Close()); err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func closeTransferDialog(t *testing.T, tt *ui.Tester) {
 	})
 }
 
-func checkTransferDialogOpen(t *testing.T, tt *ui.Tester) {
+func checkTransferDialogOpen(t *testing.T, tt *appTester) {
 	t.Helper()
 	until(t, tt, "文件传输弹窗", func() bool {
 		return tt.HasExactText(locales.FileTransferTitle())
@@ -202,7 +202,7 @@ func checkTransferDialogOpen(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-func openDownloadDialog(t *testing.T, tt *ui.Tester) {
+func openDownloadDialog(t *testing.T, tt *appTester) {
 	t.Helper()
 	if err := tt.Click(locales.MenuFile()); err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func openDownloadDialog(t *testing.T, tt *ui.Tester) {
 	until(t, tt, "下载对话框", func() bool { return tt.HasExactText(locales.DownloadDialogTitle()) })
 }
 
-func confirmDownloadDialog(t *testing.T, tt *ui.Tester, remotePath string) {
+func confirmDownloadDialog(t *testing.T, tt *appTester, remotePath string) {
 	t.Helper()
 	typeInto(t, tt, locales.DownloadPathLabel(), remotePath)
 	if err := tt.Click(locales.DownloadAction()); err != nil {
@@ -711,7 +711,7 @@ func TestFileCopyDownloadCloseKeepsTransfer(t *testing.T) {
 	}
 }
 
-func startTestDownload(t *testing.T, tt *ui.Tester, r *fakeRemote, save *saveDialogStub, remotePath, dest string) {
+func startTestDownload(t *testing.T, tt *appTester, r *fakeRemote, save *saveDialogStub, remotePath, dest string) {
 	t.Helper()
 	openDownloadDialog(t, tt)
 	confirmDownloadDialog(t, tt, remotePath)

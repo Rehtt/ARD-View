@@ -21,7 +21,7 @@ var cardGradient = ui.LinearGradient{Angle: 135, Oklab: true, Stops: []ui.Gradie
 type cardActions struct {
 	connect, edit, duplicate, remove func(id string)
 	transfer                         func(id string)
-	connecting                       func(id string) bool // 该设备是否正在连接
+	connected, connecting            func(id string) bool // 该设备是否正在连接
 }
 
 // matchProfile 判断 p 的 Title、Host、User 是否包含 q（q 已转小写）。
@@ -56,8 +56,9 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		)
 		ui.Spacer()
 		ui.Show(func() bool { return act.connecting(p.ID) }, func() {
-			ui.Spinner().Label(locales.Connecting()).Style(s.TextColor(s.RGB(255, 255, 255)))
+			ui.Text(locales.Connecting)
 		})
+		ui.Show(func() bool { return act.connected(p.ID) }, func() { ui.Text(locales.InSession) })
 		ui.Button(locales.TransferFiles).Style(
 			s.FontSize(11), s.TextColor(s.RGB(255, 255, 255)),
 			s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(4, 8), s.Radius(4),
@@ -150,10 +151,11 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 
 // askForm 是连接时询问密码的对话框状态。
 type askForm struct {
-	p        profiles.Profile
-	transfer bool
-	pw       *ui.Signal[string]
-	save     *ui.Signal[bool]
+	submitted bool
+	p         profiles.Profile
+	transfer  bool
+	pw        *ui.Signal[string]
+	save      *ui.Signal[bool]
 }
 
 func newAskForm(p profiles.Profile, transfer bool) *askForm {

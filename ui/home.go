@@ -25,6 +25,7 @@ import (
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/internal/winhook"
 	"github.com/Rehtt/ard-view/ui/locales"
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -303,19 +304,22 @@ func dialReal(ctx context.Context, host string, port int, user, password string,
 }
 
 // Home 是应用的根视图，使用真实的网络连接。
-func Home() { App(dialReal, newFileStore())() }
+func Home(w *mygo.Window) { app(dialReal, newFileStore(), w, openNativeSession)() }
 
 // activeSession 是一次已建立的会话，只在主线程上访问。
 type activeSession struct {
-	view   *sessionView
-	remote Remote
-	bitmap *ui.Bitmap
-	info   *ui.Signal[string] // 顶栏文字：名字和分辨率
-	name   string
-	closed bool
-	hp     bool // 高性能会话：画面来自解码器，不用帧缓冲
-	hpDiag *hpDiag
-	diag   *ui.Signal[string] // 高性能会话的诊断行，空串表示还没有
+	window          sessionWindow
+	active          ui.Reader[bool]
+	clipboardActive atomic.Bool
+	view            *sessionView
+	remote          Remote
+	bitmap          *ui.Bitmap
+	info            *ui.Signal[string] // 顶栏文字：名字和分辨率
+	name            string
+	closed          bool
+	hp              bool // 高性能会话：画面来自解码器，不用帧缓冲
+	hpDiag          *hpDiag
+	diag            *ui.Signal[string] // 高性能会话的诊断行，空串表示还没有
 
 	hpHint    *ui.Signal[string] // 高性能会话收不到 UDP 的提示，空串表示无
 	offeredAt time.Time          // 第一次看到 offer 已发出的时刻
@@ -491,7 +495,7 @@ func (a *activeSession) pushLocal(c *ui.Context) {
 // pullRemote 把 Mac 发来的文本和图片写入本地剪贴板，与上次同步的内容相同或都为空则跳过。
 // 只有文本时用 SetText；有图片时文本和 PNG 一起写入。
 func (a *activeSession) pullRemote(c *ui.Context, text string, png []byte) {
-	if a.closed || !a.clipFromMac.Load() || (text == "" && len(png) == 0) {
+	if a.closed || !a.active.Peek() || !a.clipFromMac.Load() || (text == "" && len(png) == 0) {
 		return
 	}
 	k := newClipKey(text, png)
@@ -516,7 +520,8 @@ func (a *activeSession) bindClipboard() {
 	c := ui.Current()
 	active := c.WindowActive()
 	ui.Effect(func() {
-		if active.Get() {
+		a.clipboardActive.Store(active.Get())
+		if active.Peek() {
 			a.pushLocal(c)
 		}
 	})
@@ -584,7 +589,7 @@ func (a *activeSession) close() {
 // statsText 是最近一次统计的五项文字，空串表示还没有统计值。
 type statsText struct{ fps, latency, speed, duration, memory string }
 
-// showStats 是顶栏统计项的显示开关，属于 App，断开重连后保持。
+// showStats 是顶栏统计项的显示开关，按窗口保存，新的窗口从用户偏好初始化。
 type showStats struct{ fps, latency, speed, duration, memory, debug *ui.Signal[bool] }
 
 // headerText 拼出顶栏文字：隐藏的项连同前面的分隔符一起省略。
@@ -703,21 +708,23 @@ func (a *activeSession) startStats(c *ui.Context) {
 }
 
 // statsMenuButton 是顶栏的统计项显示菜单。
-func (a *activeSession) statsMenuButton(show showStats) {
+func (a *activeSession) statsMenuButton(show showStats, settings *profiles.Settings, persist func()) {
 	a.view.menuButton(locales.MenuStatus(), func(m *ui.Menu) {
-		toggle := func(name string, sig *ui.Signal[bool]) {
+		toggle := func(name string, sig *ui.Signal[bool], preference *bool) {
 			m.Item(name).Checked(sig.Peek()).OnClick(func() {
 				sig.Set(!sig.Peek())
+				*preference = sig.Peek()
+				persist()
 				a.img.Focus()
 			})
 		}
-		toggle(locales.MenuFps(), show.fps)
-		toggle(locales.MenuLatency(), show.latency)
-		toggle(locales.MenuSpeed(), show.speed)
-		toggle(locales.MenuDuration(), show.duration)
-		toggle(locales.MenuMemory(), show.memory)
+		toggle(locales.MenuFps(), show.fps, &settings.ShowFPS)
+		toggle(locales.MenuLatency(), show.latency, &settings.ShowLatency)
+		toggle(locales.MenuSpeed(), show.speed, &settings.ShowSpeed)
+		toggle(locales.MenuDuration(), show.duration, &settings.ShowDuration)
+		toggle(locales.MenuMemory(), show.memory, &settings.ShowMemory)
 		if a.hp {
-			toggle(locales.MenuDebug(), show.debug) // 控制高性能会话顶栏下面的诊断行
+			toggle(locales.MenuDebug(), show.debug, &settings.ShowDebug) // 控制高性能会话顶栏下面的诊断行
 		}
 	})
 }
@@ -908,8 +915,8 @@ func (a *activeSession) fitNow() {
 		eff = 1
 	}
 	dpi := 1.0
-	if windowDPIScale != nil {
-		if d := windowDPIScale(); d > 0 {
+	if a.window != nil {
+		if d := windowDPIScale(a.window.NativeHandle()); d > 0 {
 			dpi = d
 		}
 	}
@@ -941,8 +948,8 @@ func (a *activeSession) fitHP() {
 		return
 	}
 	dpi := 1.0
-	if windowDPIScale != nil {
-		if d := windowDPIScale(); d > 0 {
+	if a.window != nil {
+		if d := windowDPIScale(a.window.NativeHandle()); d > 0 {
 			dpi = d
 		}
 	}
@@ -986,7 +993,7 @@ func (a *activeSession) bindScale() {
 
 // App 返回使用 dial 建立连接、用 store 保存设备的根视图。
 // store.Load 在这里同步调用一次（配置文件很小）；其余存储调用都在后台 goroutine。
-func App(dial Dialer, store Store) func() {
+func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func() {
 	return func() {
 		c := ui.Current()
 
@@ -1003,8 +1010,27 @@ func App(dial Dialer, store Store) func() {
 		deleting := ui.NewSignal("") // 等待确认删除的设备 ID
 		settingsOpen := ui.NewSignal(false)
 		errText := ui.NewSignal("")
-		connecting := ui.NewSignal("") // 正在连接的设备 ID，空串表示没在连接
-		current := ui.NewSignal[*activeSession](nil)
+		entries := make(map[string]*connectionEntry)
+
+		changed := ui.NewSignal(0)
+		notify := func() { changed.Set(changed.Peek() + 1) }
+		remove := func(id string) { delete(entries, id); notify() }
+		var prompts []*askForm
+		nextPrompt := func() {
+			if asking.Peek() == nil && len(prompts) > 0 {
+				asking.Set(prompts[0])
+				prompts = prompts[1:]
+			}
+		}
+		askPassword := func(p profiles.Profile, files bool) { prompts = append(prompts, newAskForm(p, files)); nextPrompt() }
+		ui.Watch(asking.Get, func(now, prev *askForm) {
+			if prev != nil && !prev.submitted {
+				remove(prev.p.ID)
+			}
+			if now == nil {
+				nextPrompt()
+			}
+		})
 		transfer := ui.NewSignal[*homeFileTransfer](nil)
 		closeTransfer := func(a *homeFileTransfer) {
 			transfer.Set(nil)
@@ -1021,10 +1047,6 @@ func App(dial Dialer, store Store) func() {
 				errText.Set("")
 			}
 		})
-		activeID := "" // 当前会话的设备 ID，只在主线程访问
-		show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory), ui.NewSignal(settings.ShowDebug)}
-		scaleSel := ui.NewSignal(0) // 缩放选择（scaleChoices 下标），连接时取自设备
-		hpResSel := ui.NewSignal(0) // 高性能分辨率选择（hpResChoices 下标），连接时取自设备
 		systemKeys := ui.NewSignal(false)
 		clipToMac, clipFromMac := &atomic.Bool{}, &atomic.Bool{}
 		clipToMac.Store(settings.ClipboardToMac)
@@ -1095,29 +1117,19 @@ func App(dial Dialer, store Store) func() {
 			return out
 		}, slices.Equal)
 
-		// 统计项显示开关变化时保存（首次运行是初始值，不保存）。
-		firstShow := true
-		ui.Effect(func() {
-			fps, latency, speed := show.fps.Get(), show.latency.Get(), show.speed.Get()
-			duration, memory, debug := show.duration.Get(), show.memory.Get(), show.debug.Get()
-			if firstShow {
-				firstShow = false
-				return
-			}
-			// 只改统计项字段，其余偏好原样保留。
-			settings.ShowFPS, settings.ShowLatency, settings.ShowSpeed = fps, latency, speed
-			settings.ShowDuration, settings.ShowMemory, settings.ShowDebug = duration, memory, debug
-			persist()
-		})
-
 		dialCtx, cancelDial := context.WithCancel(context.Background())
 		viewGone := false
-		active := c.WindowActive()
 		// onSystemKey 是低级钩子的回调，由 Windows 在安装钩子的主线程上同步调用，
 		// 所以可以直接读写 a.keys 和 a.queue。不满足条件时立刻放行，不调用 filter.Handle。
 		onSystemKey := func(ev winhook.Event) (uint16, bool) {
-			a := current.Peek()
-			if !systemKeys.Peek() || a == nil || !a.ready(active) || !ourWindowForeground() {
+			var a *activeSession
+			for _, e := range entries {
+				if candidate := e.session; candidate != nil && candidate.ready(candidate.active) && ourWindowForeground(candidate.window.NativeHandle()) {
+					a = candidate
+					break
+				}
+			}
+			if !systemKeys.Peek() || a == nil {
 				// 之前拦下过按下的键，抬起仍要处理掉，否则表里留着旧记录。
 				if !ev.Down && filter.Pending(ev.VK) {
 					filter.Handle(ev)
@@ -1176,15 +1188,52 @@ func App(dial Dialer, store Store) func() {
 				applyKeys(prev)
 			}
 		}
+		confirmQuit := ui.NewSignal(false)
+
+		sessionCount := func() int {
+			changed.Get()
+			n := 0
+			for _, e := range entries {
+				if e.window != nil {
+					n++
+				}
+			}
+			if transfer.Get() != nil {
+				n++
+			}
+			return n
+		}
+		quitting := false
+		var offClose func()
+		if main != nil {
+			offClose = main.OnClose(func(ev *mygo.CloseEvent) {
+				if !quitting && sessionCount() > 0 {
+					ev.PreventDefault()
+					confirmQuit.Set(true)
+				}
+			})
+		}
 		ui.OnCleanup(func() {
 			viewGone = true
+			if offClose != nil {
+				offClose()
+			}
 			if uninstallHook != nil {
 				uninstallHook()
 				uninstallHook = nil
 			}
 			cancelDial()
-			if a := current.Peek(); a != nil {
-				a.close()
+			for id, e := range entries {
+				if e.session != nil {
+					e.session.close()
+				} else if e.release != nil {
+					e.release()
+					e.release = nil
+				}
+				delete(entries, id)
+				if e.window != nil {
+					e.window.Close()
+				}
 			}
 			if a := transfer.Peek(); a != nil {
 				closeTransfer(a)
@@ -1196,7 +1245,11 @@ func App(dial Dialer, store Store) func() {
 			}
 		})
 
-		start := func(r Remote, dec videoDecoder, user string) {
+		start := func(r Remote, dec videoDecoder, p profiles.Profile, w sessionWindow, entry *connectionEntry) {
+			c := ui.Current()
+			scaleSel := ui.NewSignal(p.Scale)
+			hpResSel := ui.NewSignal(hpResIndex(p.HPResolution))
+			show := showStats{ui.NewSignal(settings.ShowFPS), ui.NewSignal(settings.ShowLatency), ui.NewSignal(settings.ShowSpeed), ui.NewSignal(settings.ShowDuration), ui.NewSignal(settings.ShowMemory), ui.NewSignal(settings.ShowDebug)}
 			src, isHP := r.(videoSource)
 			if !isHP && dec != nil {
 				dec.Close()
@@ -1208,7 +1261,7 @@ func App(dial Dialer, store Store) func() {
 				startPreset = input.PresetMac
 			}
 			a := &activeSession{
-				view:        newSessionView(c, setNativeFullscreen),
+				view: newSessionView(c, w.SetFullScreen), window: w, active: c.WindowActive(),
 				remote:      r,
 				hp:          hp,
 				hpDiag:      &hpDiag{},
@@ -1236,19 +1289,12 @@ func App(dial Dialer, store Store) func() {
 				ratio:       ui.NewSignal(float32(1)),
 				pointer:     ui.NewSignal(ui.Point{X: -1, Y: -1}),
 				dragOver:    ui.NewSignal(false),
-				onScale: func(i int) {
-					if id := activeID; id != "" {
-						update(id, func(p *profiles.Profile) { p.Scale = i })
-					}
-				},
-				onHPRes: func(i int) {
-					if id := activeID; id != "" {
-						update(id, func(p *profiles.Profile) { p.HPResolution = i })
-					}
-				},
+				onScale:     func(i int) { update(p.ID, func(q *profiles.Profile) { q.Scale = i }) },
+				onHPRes:     func(i int) { update(p.ID, func(q *profiles.Profile) { q.HPResolution = i }) },
 			}
+			entry.session = a
 			sender, _ := fileTransferSupported(r)
-			a.fileTransfers = newFileTransfers(c, r, sender, fileUploadTargetDir(user), false)
+			a.fileTransfers = newFileTransfers(c, r, sender, fileUploadTargetDir(p.User), false)
 			if startPreset == input.PresetPC {
 				presetKeys(true)
 			} else {
@@ -1261,9 +1307,8 @@ func App(dial Dialer, store Store) func() {
 					if a.closed {
 						return
 					}
-					a.close()
-					current.Set(nil)
-					errText.Set(locales.ConnectionLost(err.Error()))
+					errText.Set(locales.ConnectionLost(p.Title() + " · " + err.Error()))
+					w.Close()
 				})
 			}
 			go func() {
@@ -1280,7 +1325,7 @@ func App(dial Dialer, store Store) func() {
 			}
 			go a.displayer.run(func(d displayChoice) error { return r.SetDisplay(d.all, d.id) })
 			init := r.ServerInit()
-			a.name = init.Name
+			a.name = p.Title()
 			a.info = ui.NewSignal(fmt.Sprintf("%s %d×%d", a.name, init.Width, init.Height))
 			a.startStats(c)
 			ex := frames.NewExchange()
@@ -1349,7 +1394,7 @@ func App(dial Dialer, store Store) func() {
 						reportDisconnect(err)
 						return
 					}
-					if slices.Contains(u.MiscStatus, 2) && clipFromMac.Load() {
+					if slices.Contains(u.MiscStatus, 2) && a.clipboardActive.Load() && clipFromMac.Load() {
 						// Mac 剪贴板变化，请求内容；Mac 不接受时出错，忽略。
 						_ = r.FetchPasteboard()
 					}
@@ -1375,7 +1420,55 @@ func App(dial Dialer, store Store) func() {
 					}
 				}
 			}()
-			current.Set(a)
+			ui.Effect(func() { w.SetTitle(headerText(a.info.Get(), a.stats.Get(), show)) })
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				a.view.toolbar(func() {
+					ui.Spacer()
+					a.viewMenuButton()
+					if a.hp {
+						a.hpResMenuButton(hpResSel)
+					} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
+						ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
+						a.scaleMenuButton(scaleSel)
+					}
+					a.statsMenuButton(show, &settings, persist)
+					a.inputMenuButton(systemKeys, userSetKeys, &settings, persist)
+					a.fileMenuButton(c)
+					a.presetButton(func(toPC bool) {
+						settings.CtrlAsCommand = !toPC
+						presetKeys(toPC)
+						persist()
+					})
+
+					ui.Button(locales.Disconnect()).OnClick(w.Close)
+				})
+				ui.Column().IgnoreInput(true).Style(s.Width(s.Fill), s.Position(func() s.PositionMode {
+					if a.view.mode.Get() == normalWindow {
+						return s.Relative
+					}
+					return s.Absolute
+				}), s.Bottom(0), s.ZIndex(1), s.Background(s.Palette.Surface)).Children(func() {
+					ui.Show(func() bool { return a.hp && show.debug.Get() && a.diag.Get() != "" }, func() { ui.Text(a.diag).Style(s.FontSize(11), s.NoWrap(true), s.Ellipsis("…")) })
+					ui.Show(func() bool { return a.hp && a.hpHint.Get() != "" }, func() { ui.Text(a.hpHint).Style(s.FontSize(12), s.TextColor(s.Palette.Danger)) })
+					ui.Show(a.dragOver, func() { ui.Text(locales.FileDropHint(a.files.uploadDir)) })
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					// 焦点留在画面，不弹出本地输入法。
+					a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label(locales.RemoteScreen()).Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
+					a.bindMouse(a.img, func() bool { return settings.ReverseScroll })
+					a.bindKeyboard(a.img)
+					a.bindClipboard()
+					a.bindScale()
+					a.bindFileDrop()
+					a.cursorOverlay()
+				})
+				ui.Dialog(a.downloadOpen, func(panel ui.Element) { a.downloadDialog(c, panel) })
+				ui.Dialog(a.fileTransferOpen, func(panel ui.Element) { a.fileTransferDialog(c, panel) })
+			})
+			if entry.showFiles {
+				entry.showFiles = false
+				a.fileTransferOpen.Set(true)
+			}
 		}
 
 		// dialProfile 用 pw 拨号。saveAfter 为真时，连接成功后才保存密码。
@@ -1387,7 +1480,7 @@ func App(dial Dialer, store Store) func() {
 				opts = session.Options{Adaptive: p.Adaptive && !p.HighPerformance, HighPerformance: p.HighPerformance}
 			}
 			errText.Set("")
-			connecting.Set(p.ID)
+			entry := entries[p.ID]
 			go func() {
 				// 高性能：拨号前先建解码器，失败就不拨号，也不退回标准模式。
 				var dec videoDecoder
@@ -1398,8 +1491,8 @@ func App(dial Dialer, store Store) func() {
 							if viewGone {
 								return
 							}
-							connecting.Set("")
-							errText.Set(locales.ConnectionFailed(derr.Error()))
+							remove(p.ID)
+							errText.Set(locales.ConnectionFailed(p.Title() + " · " + derr.Error()))
 						})
 						return
 					}
@@ -1424,10 +1517,10 @@ func App(dial Dialer, store Store) func() {
 						release()
 						return
 					}
-					connecting.Set("")
 					if err != nil {
+						remove(p.ID)
 						release()
-						errText.Set(locales.ConnectionFailed(err.Error()))
+						errText.Set(locales.ConnectionFailed(p.Title() + " · " + err.Error()))
 						return
 					}
 					if saveAfter {
@@ -1441,6 +1534,7 @@ func App(dial Dialer, store Store) func() {
 						}
 					})
 					if forTransfer {
+						remove(p.ID)
 						sender, ok := fileTransferSupported(r)
 						if !ok {
 							_ = r.Close()
@@ -1460,18 +1554,39 @@ func App(dial Dialer, store Store) func() {
 						})
 						return
 					}
-					activeID = p.ID
-					scaleSel.Set(p.Scale)
-					hpResSel.Set(hpResIndex(p.HPResolution))
-					start(r, dec, p.User)
+					entry.release = release
+
+					entry.window = open(p.Title(), func(w sessionWindow) {
+						if viewGone || entries[p.ID] != entry {
+							return
+						}
+						entry.release = nil
+						start(r, dec, p, w, entry)
+					}, func() {
+						if entries[p.ID] != entry {
+							return
+						}
+						if entry.session != nil {
+							entry.session.close()
+						} else if entry.release != nil {
+							entry.release()
+						}
+						remove(p.ID)
+					})
+					notify()
 				})
 			}()
 		}
 
-		// connectProfile 连接设备：有保存的密码就在后台取，取不到再询问。
+		// 在读取凭据前登记设备，直到失败、取消或窗口关闭才释放 ID。
+
 		connectProfile := func(id string, forTransfer bool) {
-			if a := transfer.Peek(); a != nil {
-				if forTransfer && a.profile.ID == id {
+			if e := entries[id]; e != nil {
+				e.activate(forTransfer)
+				return
+			}
+			if a := transfer.Peek(); a != nil && (forTransfer || a.profile.ID == id) {
+				if a.profile.ID == id && forTransfer {
 					a.fileTransferOpen.Set(true)
 					errText.Set("")
 				} else {
@@ -1479,40 +1594,39 @@ func App(dial Dialer, store Store) func() {
 				}
 				return
 			}
+			if forTransfer {
+				for _, e := range entries {
+					if e.transfer {
+						errText.Set(locales.HomeTransferBusy())
+						return
+					}
+				}
+			}
 			p, ok := find(id)
-			if !ok || connecting.Peek() != "" || current.Peek() != nil {
+			if !ok {
 				return
 			}
-			if !p.SavePassword {
-				asking.Set(newAskForm(p, forTransfer))
-				return
-			}
+			entries[id] = &connectionEntry{transfer: forTransfer}
+			notify()
 			errText.Set("")
-			connecting.Set(id)
+			if !p.SavePassword {
+				askPassword(p, forTransfer)
+				return
+			}
 			go func() {
 				pw, err := store.Password(id)
 				c.Post(func() {
 					if viewGone {
 						return
 					}
-					connecting.Set("")
 					if err != nil {
-						asking.Set(newAskForm(p, forTransfer))
+						askPassword(p, forTransfer)
 						return
 					}
 					dialProfile(p, pw, false, forTransfer)
 				})
 			}()
 		}
-
-		disconnect := func() {
-			if a := current.Peek(); a != nil {
-				a.close()
-				current.Set(nil)
-				errText.Set("")
-			}
-		}
-
 		openEdit := func(id string) {
 			if p, ok := find(id); ok {
 				editing.Set(newEditForm(p, false))
@@ -1574,152 +1688,73 @@ func App(dial Dialer, store Store) func() {
 			edit:       openEdit,
 			duplicate:  duplicate,
 			remove:     func(id string) { deleting.Set(id) },
-			connecting: func(id string) bool { return connecting.Get() == id },
+			connected:  func(id string) bool { changed.Get(); e := entries[id]; return e != nil && e.window != nil },
+			connecting: func(id string) bool { changed.Get(); e := entries[id]; return e != nil && e.window == nil },
 		}
 
-		ui.Show(func() bool { return current.Get() != nil }, func() {
-			a := current.Peek()
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				a.view.toolbar(func() {
-					ui.Text(func() string {
-						if a := current.Get(); a != nil {
-							return headerText(a.info.Get(), a.stats.Get(), show)
-						}
-						return ""
-					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
-					ui.Spacer()
-					a.viewMenuButton()
-					if a.hp {
-						a.hpResMenuButton(hpResSel)
-					} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
-						ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
-						a.scaleMenuButton(scaleSel)
-					}
-					a.statsMenuButton(show)
-					a.inputMenuButton(systemKeys, userSetKeys, &settings, persist)
-					a.fileMenuButton(c)
-					a.presetButton(func(toPC bool) {
-						settings.CtrlAsCommand = !toPC
-						presetKeys(toPC)
-						persist()
-					})
-
-					ui.Button(locales.Disconnect()).OnClick(disconnect)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Padding(16)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Spacer()
+				ui.Button(locales.Settings).OnClick(func() { settingsOpen.Set(true) })
+				ui.Button("+").Label(locales.AddDevice()).OnClick(func() {
+					editing.Set(newEditForm(profiles.Profile{ID: profiles.NewID()}, true))
 				})
-				// 提示在普通窗口中紧随顶栏，在全屏时贴在画面底部。
-				ui.Column().IgnoreInput(true).Style(s.Width(s.Fill), s.Position(func() s.PositionMode {
-					if a.view.mode.Get() == normalWindow {
-						return s.Relative
-					}
-					return s.Absolute
-				}), s.Bottom(0), s.ZIndex(1), s.Background(s.Palette.Surface)).Children(func() {
-					ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && show.debug.Get() && a.diag.Get() != "" }, func() {
-						ui.Text(func() string {
-							if a := current.Get(); a != nil && a.hp {
-								return a.diag.Get()
-							}
-							return ""
-						}).Style(s.FontSize(11), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
-					})
-					// 收不到 UDP 的提示，可换行，只在高性能会话显示。
-					ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && a.hpHint.Get() != "" }, func() {
-						ui.Text(func() string {
-							if a := current.Get(); a != nil && a.hp {
-								return a.hpHint.Get()
-							}
-							return ""
-						}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
-					})
-					// 文件拖拽悬停提示，放在顶栏下方，显示实际的 Mac 上传目标目录。
-					ui.Show(func() bool { a := current.Get(); return a != nil && a.dragOver.Get() }, func() {
-						ui.Text(func() string {
-							if a := current.Get(); a != nil {
-								return locales.FileDropHint(a.files.uploadDir)
-							}
-							return ""
-						}).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
-					})
-				})
-				ui.Dynamic(func() {
-					a := current.Peek()
-					if a == nil {
-						return
-					}
-					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-						// 焦点留在画面，不弹出本地输入法。
-						a.img = ui.Image(a.bitmap).Fit(ui.Contain).Label(locales.RemoteScreen()).Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus()
-						a.bindMouse(a.img, func() bool { return settings.ReverseScroll })
-						a.bindKeyboard(a.img)
-						a.bindClipboard()
-						a.bindScale()
-						a.bindFileDrop()
-						a.cursorOverlay()
-					})
-				})
-				if a := current.Peek(); a != nil {
-					ui.Dialog(a.downloadOpen, func(panel ui.Element) {
-						a.downloadDialog(c, panel)
-					})
-					ui.Dialog(a.fileTransferOpen, func(panel ui.Element) {
-						a.fileTransferDialog(panel)
-					})
-				}
+				ui.SearchField(query).Placeholder(locales.Search()).Label(locales.Search()).Style(s.Width(200))
 			})
-		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Padding(16)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Spacer()
-					ui.Button(locales.Settings).OnClick(func() { settingsOpen.Set(true) })
-					ui.Button("+").Label(locales.AddDevice()).OnClick(func() {
-						editing.Set(newEditForm(profiles.Profile{ID: profiles.NewID()}, true))
-					})
-					ui.SearchField(query).Placeholder(locales.Search()).Label(locales.Search()).Style(s.Width(200))
-				})
-				ui.Text(locales.SavedDevices).Style(s.FontWeight(s.Bold))
-				if loadErr != nil {
-					ui.Text(locales.LoadConfigFailed(loadErr.Error())).Style(s.TextColor(s.Palette.Danger))
-				}
-				ui.Show(func() bool { return errText.Get() != "" }, func() {
-					ui.Text(errText).Style(s.TextColor(s.Palette.Danger))
-				})
-				ui.Show(func() bool { return len(list.Get()) == 0 }, func() {
-					ui.Text(locales.NoDevices)
-				}, func() {
-					ui.GridView(shown, func(p profiles.Profile) string { return p.ID }, func(p profiles.Profile, r ui.ListRow) {
-						deviceCard(p, r, actions)
-					}).CellSize(200, 120).Select(sel).OnActivate(func(p profiles.Profile) { actions.connect(p.ID) }).
-						ItemLabel(func(p profiles.Profile) string { return p.Title() }).
-						Label(locales.SavedDevices()).Style(s.Grow(1), s.Gap(12))
-				})
+			ui.Text(locales.SavedDevices).Style(s.FontWeight(s.Bold))
+			if loadErr != nil {
+				ui.Text(locales.LoadConfigFailed(loadErr.Error())).Style(s.TextColor(s.Palette.Danger))
+			}
+			ui.Show(func() bool { return errText.Get() != "" }, func() {
+				ui.Text(errText).Style(s.TextColor(s.Palette.Danger))
+			})
+			ui.Show(func() bool { return len(list.Get()) == 0 }, func() {
+				ui.Text(locales.NoDevices)
+			}, func() {
+				ui.GridView(shown, func(p profiles.Profile) string { return p.ID }, func(p profiles.Profile, r ui.ListRow) {
+					deviceCard(p, r, actions)
+				}).CellSize(200, 120).Select(sel).OnActivate(func(p profiles.Profile) { actions.connect(p.ID) }).
+					ItemLabel(func(p profiles.Profile) string { return p.Title() }).
+					Label(locales.SavedDevices()).Style(s.Grow(1), s.Gap(12))
+			})
 
-				ui.DialogFor(editing, func(f *editForm, panel ui.Element) {
-					editDialog(f, panel, func() { saveEdit(f) }, func() { editing.Set(nil) })
+			ui.DialogFor(editing, func(f *editForm, panel ui.Element) {
+				editDialog(f, panel, func() { saveEdit(f) }, func() { editing.Set(nil) })
+			})
+			ui.DialogFor(asking, func(f *askForm, panel ui.Element) {
+				askDialog(f, panel, func() {
+					f.submitted = true
+					asking.Set(nil)
+					dialProfile(f.p, f.pw.Peek(), f.save.Peek(), f.transfer)
+				}, func() { asking.Set(nil) })
+			})
+			ui.Dialog(confirmQuit, func(panel ui.Element) {
+				panel.Style(s.Width(360), s.Gap(8))
+				ui.Text(func() string { return locales.ConfirmQuitSessions(sessionCount()) })
+				ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+					ui.Button(locales.Cancel()).OnClick(func() { confirmQuit.Set(false) })
+					ui.PrimaryButton(locales.DisconnectAndQuit()).OnClick(func() { quitting = true; cancelDial(); main.Close() })
 				})
-				ui.DialogFor(asking, func(f *askForm, panel ui.Element) {
-					askDialog(f, panel, func() {
-						asking.Set(nil)
-						dialProfile(f.p, f.pw.Peek(), f.save.Peek(), f.transfer)
-					}, func() { asking.Set(nil) })
+			})
+			ui.Dialog(settingsOpen, func(panel ui.Element) {
+				settingsDialog(panel, func() { settingsOpen.Set(false) })
+			})
+			ui.DialogFor(deleting, func(id string, panel ui.Element) {
+				p, _ := find(id)
+				panel.Label(locales.DeleteDevice()).Style(s.Width(340), s.Gap(8))
+				ui.Text(locales.DeleteDeviceConfirm(p.Title()))
+				ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+					ui.Button(locales.Cancel()).OnClick(func() { deleting.Set("") })
+					ui.PrimaryButton(locales.Delete()).OnClick(func() { deleteProfile(id) })
 				})
-				ui.Dialog(settingsOpen, func(panel ui.Element) {
-					settingsDialog(panel, func() { settingsOpen.Set(false) })
-				})
-				ui.DialogFor(deleting, func(id string, panel ui.Element) {
-					p, _ := find(id)
-					panel.Label(locales.DeleteDevice()).Style(s.Width(340), s.Gap(8))
-					ui.Text(locales.DeleteDeviceConfirm(p.Title()))
-					ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-						ui.Button(locales.Cancel()).OnClick(func() { deleting.Set("") })
-						ui.PrimaryButton(locales.Delete()).OnClick(func() { deleteProfile(id) })
-					})
-				})
-				ui.Dynamic(func() {
-					if a := transfer.Get(); a != nil {
-						ui.Dialog(a.fileTransferOpen, func(panel ui.Element) { a.dialog(c, panel) })
-					}
-				})
+			})
+			ui.Dynamic(func() {
+				if a := transfer.Get(); a != nil {
+					ui.Dialog(a.fileTransferOpen, func(panel ui.Element) { a.dialog(c, panel) })
+				}
 			})
 		})
+
 	}
 }
 

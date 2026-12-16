@@ -2049,3 +2049,39 @@ func UploadWaitingConfirm() string {
 func (msgs Messages) UploadWaitingConfirm() string {
 	return Catalog.Format(msgs.locale, "uploadWaitingConfirm", nil)
 }
+
+// InSession says "Connected"
+// in the language the app shows.
+func InSession() string {
+	return i18n.Say(func(l string) string { return In(l).InSession() })
+}
+
+// InSession says "Connected"
+// in the language of msgs.
+func (msgs Messages) InSession() string {
+	return Catalog.Format(msgs.locale, "inSession", nil)
+}
+
+// DisconnectAndQuit says "Disconnect and quit"
+// in the language the app shows.
+func DisconnectAndQuit() string {
+	return i18n.Say(func(l string) string { return In(l).DisconnectAndQuit() })
+}
+
+// DisconnectAndQuit says "Disconnect and quit"
+// in the language of msgs.
+func (msgs Messages) DisconnectAndQuit() string {
+	return Catalog.Format(msgs.locale, "disconnectAndQuit", nil)
+}
+
+// ConfirmQuitSessions says "Disconnect {count} session(s) and quit?"
+// in the language the app shows.
+func ConfirmQuitSessions(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ConfirmQuitSessions(count) })
+}
+
+// ConfirmQuitSessions says "Disconnect {count} session(s) and quit?"
+// in the language of msgs.
+func (msgs Messages) ConfirmQuitSessions(count int) string {
+	return Catalog.Format(msgs.locale, "confirmQuitSessions", map[string]any{"count": count})
+}

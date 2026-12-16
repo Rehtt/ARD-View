@@ -140,20 +140,20 @@ func hpProfile() profiles.Profile {
 	return p
 }
 
-func connectHP(t *testing.T, dec *fakeDecoder) (*ui.Tester, *hpRemote, dialCall) {
+func connectHP(t *testing.T, dec *fakeDecoder) (*appTester, *hpRemote, dialCall) {
 	t.Helper()
 	return connectHPStats(t, dec, nil)
 }
 
 // connectHPStats 在拨号前为假 remote 设好统计，避免默认统计里的数据报数触发“已收到数据”。
-func connectHPStats(t *testing.T, dec *fakeDecoder, st *hpstream.Stats) (*ui.Tester, *hpRemote, dialCall) {
+func connectHPStats(t *testing.T, dec *fakeDecoder, st *hpstream.Stats) (*appTester, *hpRemote, dialCall) {
 	t.Helper()
 	tt, r, got, _ := connectHPWith(t, dec, st, hpProfile())
 	return tt, r, got
 }
 
 // connectHPWith 用指定设备建立高性能会话，同时返回假 store。
-func connectHPWith(t *testing.T, dec videoDecoder, st *hpstream.Stats, p profiles.Profile) (*ui.Tester, *hpRemote, dialCall, *fakeStore) {
+func connectHPWith(t *testing.T, dec videoDecoder, st *hpstream.Stats, p profiles.Profile) (*appTester, *hpRemote, dialCall, *fakeStore) {
 	t.Helper()
 	useDecoder(t, dec, nil)
 	store := newFakeStore(p)
@@ -201,7 +201,7 @@ func TestHPIgnoresFramebufferUpdates(t *testing.T) {
 }
 
 // toggleDebug 点“状态”菜单里的“调试信息”。
-func toggleDebug(t *testing.T, tt *ui.Tester) {
+func toggleDebug(t *testing.T, tt *appTester) {
 	t.Helper()
 	if err := tt.Click("状态"); err != nil {
 		t.Fatal(err)
@@ -349,7 +349,7 @@ func TestHPDecoderFailureNoDial(t *testing.T) {
 	tt, dialed, _ := setupWith(t, newFakeStore(hpProfile()))
 	defer tt.Close()
 	doubleClick(t, tt, "mac.local")
-	until(t, tt, "连接失败", func() bool { return tt.HasText("连接失败：缺少 avcodec-62.dll") })
+	until(t, tt, "连接失败", func() bool { return tt.HasText("连接失败：mac.local · 缺少 avcodec-62.dll") })
 	select {
 	case <-dialed:
 		t.Fatal("解码器失败时不应拨号")
@@ -368,7 +368,7 @@ func TestHPDialFailureClosesDecoder(t *testing.T) {
 	reply <- func() (Remote, error) { return nil, errors.New("拒绝") }
 	doubleClick(t, tt, "mac.local")
 	waitDial(t, tt, dialed)
-	until(t, tt, "连接失败", func() bool { return tt.HasText("连接失败：拒绝") })
+	until(t, tt, "连接失败", func() bool { return tt.HasText("连接失败：mac.local · 拒绝") })
 	if dec.closed.Load() != 1 {
 		t.Fatalf("拨号失败应关闭解码器，实际 %d", dec.closed.Load())
 	}
@@ -462,7 +462,7 @@ func runtimeYield() { runtime.Gosched() }
 
 const noUDPHintText = "没有收到 Mac 的媒体数据"
 
-func advanceSeconds(tt *ui.Tester, n int) {
+func advanceSeconds(tt *appTester, n int) {
 	for i := 0; i < n; i++ {
 		tt.Advance(time.Second)
 	}
@@ -570,7 +570,7 @@ func TestHPTarget(t *testing.T) {
 // 高性能会话：窗口尺寸变化防抖 800 ms 后恰好请求一次，尺寸不变不再请求。
 func TestHPResizeDebounce(t *testing.T) {
 	old := windowDPIScale
-	windowDPIScale = func() float64 { return 1 }
+	windowDPIScale = func(uintptr) float64 { return 1 }
 	defer func() { windowDPIScale = old }()
 	tt, r, _ := connectHP(t, &fakeDecoder{w: 64, h: 48})
 	defer tt.Close()
@@ -681,7 +681,7 @@ func hpResIdx(t *testing.T, label string) int {
 	return 0
 }
 
-func chooseHPRes(t *testing.T, tt *ui.Tester, label string) {
+func chooseHPRes(t *testing.T, tt *appTester, label string) {
 	t.Helper()
 	if err := tt.Click("分辨率"); err != nil {
 		t.Fatal(err)
@@ -694,7 +694,7 @@ func chooseHPRes(t *testing.T, tt *ui.Tester, label string) {
 // 设备保存了固定分辨率：连接后首个请求就是它，窗口尺寸变化不再请求。
 func TestHPFixedResolutionFromProfile(t *testing.T) {
 	old := windowDPIScale
-	windowDPIScale = func() float64 { return 1 }
+	windowDPIScale = func(uintptr) float64 { return 1 }
 	defer func() { windowDPIScale = old }()
 	p := hpProfile()
 	p.HPResolution = hpResIdx(t, "1920×1080")
@@ -717,7 +717,7 @@ func TestHPFixedResolutionFromProfile(t *testing.T) {
 // 会话中改选分辨率：立即请求并保存；回到跟随窗口立即按元素尺寸请求；重复选择不重复请求。
 func TestHPResolutionMenu(t *testing.T) {
 	old := windowDPIScale
-	windowDPIScale = func() float64 { return 1 }
+	windowDPIScale = func(uintptr) float64 { return 1 }
 	defer func() { windowDPIScale = old }()
 	tt, r, _, store := connectHPWith(t, &fakeDecoder{w: 64, h: 48}, nil, hpProfile())
 	defer tt.Close()

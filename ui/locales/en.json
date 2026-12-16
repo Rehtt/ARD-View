@@ -835,5 +835,16 @@
   "uploadWaitingConfirm": "Waiting for the Mac to confirm…",
   "@uploadWaitingConfirm": {
     "description": "Status shown after the upload data is sent and the app waits for the Mac's confirmation."
+  },
+  "inSession": "Connected",
+  "disconnectAndQuit": "Disconnect and quit",
+  "confirmQuitSessions": "Disconnect {count} session(s) and quit?",
+  "@confirmQuitSessions": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
   }
 }
