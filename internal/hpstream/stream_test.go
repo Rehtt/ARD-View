@@ -840,3 +840,60 @@ func TestAudioClosedWithoutFeed(t *testing.T) {
 		t.Fatal("应已关闭")
 	}
 }
+
+// 两台模拟 Mac 使用相同的源 IP、端口、SSRC 和序号，只有会话密钥不同。
+func TestSharedMediaPorts(t *testing.T) {
+	first, second := newHarness(t), newHarness(t)
+	second.mac.audio, second.mac.video, second.mac.to = first.mac.audio, first.mac.video, first.mac.to
+	first.begin()
+	second.begin()
+	sendA, sendB := audioSender(t, first), audioSender(t, second)
+	check := func(h *harness, tag byte) {
+		t.Helper()
+		if u := recvUnit(t, h.s); len(u) != 1 || !bytes.Equal(u[0], []byte{0x65, tag}) {
+			t.Fatalf("视频归属错误 %x", u)
+		}
+		select {
+		case u := <-h.s.Audio():
+			if !bytes.Equal(u.Data, []byte{tag}) {
+				t.Fatalf("音频归属错误 %x", u.Data)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待音频超时")
+		}
+	}
+	first.mac.frame(true, 1)
+	second.mac.frame(true, 2)
+	sendB(audioPT, 23, 1, []byte{2})
+	sendA(audioPT, 23, 1, []byte{1})
+	check(first, 1)
+	check(second, 2)
+	if err := first.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second.mac.frame(true, 3)
+	sendB(audioPT, 23, 2, []byte{3})
+	check(second, 3)
+	second.s.RequestKeyframe()
+	buf := make([]byte, 1500)
+	_ = second.mac.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		n, src, err := second.mac.conn.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typ, err := second.wire.RTCP(buf[:n]); err == nil && typ == 206 && src.Port == int(second.mac.video) {
+			break
+		}
+	}
+	if err := second.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, port := range []uint16{first.mac.audio, first.mac.video} {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: int(port)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close()
+	}
+}

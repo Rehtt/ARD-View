@@ -8,7 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"net"
+
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -90,12 +90,16 @@ func (e ErrMacRefused) Error() string {
 
 // leg 是一条媒体腿（音频或视频）。
 type leg struct {
-	name string
-	conn *net.UDPConn
-	recv *hpmedia.Receiver // 两条腿都认证 RTP
-	send *hpmedia.Sender
-	ssrc uint32
-	dest netip.AddrPort
+	name    string
+	conn    *sharedPort
+	port    uint16
+	remote  netip.Addr
+	receive func([]byte) bool
+	count   func(size int, foreign, invalid bool)
+	recv    *hpmedia.Receiver // 两条腿都认证 RTP
+	send    *hpmedia.Sender
+	ssrc    uint32
+	dest    netip.AddrPort
 }
 
 // Stream 是一次高性能会话的媒体部分。
@@ -332,28 +336,25 @@ func (s *Stream) start() error {
 	}
 	// 先绑定端口，再发 offer：Mac 收到 offer 后立刻开始发包。
 	ak, vk := s.offers.AudioKeys(), s.offers.VideoKeys()
-	audio, err := s.newLeg("音频", s.audioPort, ak.ServerToViewer, ak.ViewerToServer, s.offers.AudioSSRC(), true)
+	audio, err := s.newLeg("音频", s.audioPort, ak.ServerToViewer, ak.ViewerToServer, s.offers.AudioSSRC(), false)
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
 	video, err := s.newLeg("视频", s.videoPort, vk.ServerToViewer, vk.ViewerToServer, s.offers.VideoSSRC(), true)
 	if err != nil {
-		_ = audio.conn.Close()
+		audio.unsubscribe()
 		s.mu.Unlock()
 		return err
 	}
 	msg, err := s.offers.Configuration(uint16(s.pixelW), uint16(s.pixelH))
 	if err != nil {
-		_ = audio.conn.Close()
-		_ = video.conn.Close()
+		audio.unsubscribe()
+		video.unsubscribe()
 		s.mu.Unlock()
 		return err
 	}
 	s.legs = []*leg{audio, video}
-	s.wg.Add(2)
-	go func() { defer s.wg.Done(); s.audioLoop(audio) }()
-	go func() { defer s.wg.Done(); s.videoLoop(video) }()
 	s.mu.Unlock()
 
 	if err := s.send(msg); err != nil {
@@ -372,101 +373,91 @@ func (s *Stream) start() error {
 	return nil
 }
 
-func (s *Stream) newLeg(name string, port uint16, recvKey, sendKey [46]byte, ssrc uint32, auth bool) (*leg, error) {
-	l := &leg{name: name, ssrc: ssrc, dest: netip.AddrPortFrom(s.remote, port)}
+func (s *Stream) newLeg(name string, port uint16, recvKey, sendKey [46]byte, ssrc uint32, video bool) (*leg, error) {
+	l := &leg{remote: s.remote, name: name, ssrc: ssrc, dest: netip.AddrPortFrom(s.remote, port)}
 	if s.dest != nil {
 		l.dest = s.dest(port)
 	}
 	var err error
-	if auth {
-		if l.recv, err = hpmedia.NewReceiver(recvKey); err != nil {
-			return nil, err
-		}
+	if l.recv, err = hpmedia.NewReceiver(recvKey); err != nil {
+		return nil, err
 	}
 	if l.send, err = hpmedia.NewSender(sendKey); err != nil {
 		return nil, err
 	}
-	l.conn, err = net.ListenUDP("udp4", &net.UDPAddr{Port: int(port)})
-	if err != nil {
-		return nil, fmt.Errorf("绑定%s UDP 端口 %d 失败，请关闭其他客户端（iss、zDesk、ARD Viewer）：%w", name, port, err)
+	datagrams, authFail := &s.audio, &s.audioAuthFail
+	if video {
+		datagrams, authFail = &s.datagrams, &s.authFail
 	}
-	// 缓冲区设不上只影响丢包率，不是错误。
-	_ = l.conn.SetReadBuffer(4 << 20)
+	l.count = func(size int, foreign, invalid bool) {
+		datagrams.Add(1)
+		if foreign {
+			if video {
+				s.foreign.Add(1)
+			}
+			return
+		}
+		if invalid {
+			authFail.Add(1)
+			return
+		}
+		s.bytes.Add(uint64(size))
+	}
+	if video {
+		l.receive = s.videoReceiver(l)
+	} else {
+		l.receive = func(data []byte) bool { return s.receiveAudio(l, data) }
+	}
+	if err := subscribe(port, l); err != nil {
+		return nil, fmt.Errorf("绑定%s UDP 端口 %d 失败，请关闭其他客户端：%w", name, port, err)
+	}
 	return l, nil
 }
 
-// audioLoop 读音频腿：过滤来源地址、认证 RTP，把 PT 101 的负载拷贝后投递到 Audio channel。
-// 退出时关闭 channel。本 goroutine 是唯一的发送者，所以“满了就丢最旧再放”不会阻塞。
-func (s *Stream) audioLoop(l *leg) {
-	defer s.closeAudio()
-	buf := make([]byte, 64<<10)
-	for {
-		n, from, err := l.conn.ReadFromUDPAddrPort(buf)
-		if err != nil {
-			return
-		}
-		s.bytes.Add(uint64(n))
-		s.audio.Add(1)
-		if from.Addr().Unmap() != s.remote {
-			continue
-		}
-		data := buf[:n]
-		if hpmedia.IsRTCP(data) {
-			continue
-		}
-		h, payload, err := l.recv.RTP(data)
-		if err != nil {
-			s.audioAuthFail.Add(1)
-			continue
-		}
-		s.audioRTP.Add(1)
-		if h.PayloadType != audioPT || len(payload) == 0 {
-			continue
-		}
-		u := AudioUnit{Seq: h.Sequence, SSRC: h.SSRC, Data: append([]byte(nil), payload...)}
-		for {
-			select {
-			case s.audioCh <- u:
-				s.audioUnits.Add(1)
-			default:
-				// 队列满：丢最旧的一个（消费者可能同时取走，也无妨），再重试。
-				select {
-				case <-s.audioCh:
-					s.audioOverflow.Add(1)
-				default:
-				}
-				continue
-			}
-			break
-		}
+// receiveAudio 只向本会话投递使用其密钥认证过的 AAC 负载。
+func (s *Stream) receiveAudio(l *leg, data []byte) bool {
+	if hpmedia.IsRTCP(data) {
+		_, err := l.recv.RTCP(data)
+		return err == nil
 	}
+	h, payload, err := l.recv.RTP(data)
+	if err != nil {
+		return false
+	}
+	s.audioRTP.Add(1)
+	if h.PayloadType != audioPT || len(payload) == 0 {
+		return true
+	}
+	u := AudioUnit{Seq: h.Sequence, SSRC: h.SSRC, Data: append([]byte(nil), payload...)}
+	for {
+		select {
+		case s.audioCh <- u:
+			s.audioUnits.Add(1)
+		default:
+			// 队列满：丢最旧的一个（消费者可能同时取走，也无妨），再重试。
+			select {
+			case <-s.audioCh:
+				s.audioOverflow.Add(1)
+			default:
+			}
+			continue
+		}
+		break
+	}
+	return true
 }
 
-// videoLoop 读视频腿，认证 RTP，拆成访问单元后投递。退出时关闭 Video channel。
-func (s *Stream) videoLoop(l *leg) {
-	defer s.closeVideo()
+func (s *Stream) videoReceiver(l *leg) func([]byte) bool {
 	depack := hpmedia.NewH264Depacketizer()
-	waitKey := false // 溢出后丢弃一切，直到含 IDR 的访问单元
-	buf := make([]byte, 64<<10)
-	for {
-		n, from, err := l.conn.ReadFromUDPAddrPort(buf)
-		if err != nil {
-			return
-		}
-		s.bytes.Add(uint64(n))
-		s.datagrams.Add(1)
-		if from.Addr().Unmap() != s.remote {
-			s.foreign.Add(1)
-			continue
-		}
-		data := buf[:n]
+	waitKey := false
+	return func(data []byte) bool {
 		if hpmedia.IsRTCP(data) {
-			continue
+			_, err := l.recv.RTCP(data)
+			return err == nil
 		}
 		h, payload, err := l.recv.RTP(data)
 		if err != nil {
-			s.authFail.Add(1)
-			continue
+			return false
 		}
 		s.rtp.Add(1)
 		// 记最近一个视频 SSRC：Mac 重启编码器后可能换 SSRC，PLI 要发给新的流。
@@ -475,14 +466,14 @@ func (s *Stream) videoLoop(l *leg) {
 		if lost {
 			s.lost.Add(1)
 			s.RequestKeyframe()
-			continue
+			return true
 		}
 		if unit == nil {
-			continue
+			return true
 		}
 		if waitKey {
 			if !hasIDR(unit) {
-				continue
+				return true
 			}
 			waitKey = false
 		}
@@ -495,6 +486,7 @@ func (s *Stream) videoLoop(l *leg) {
 			s.RequestKeyframe()
 			s.overflow.Add(1)
 		}
+		return true
 	}
 }
 
@@ -549,13 +541,10 @@ func (s *Stream) Close() error {
 	s.mu.Unlock()
 	s.cancel()
 	for _, l := range legs {
-		_ = l.conn.Close()
+		l.unsubscribe()
 	}
 	s.wg.Wait()
-	if len(legs) == 0 {
-		// 没启动过视频 goroutine，由这里关闭 channel（只会有一次：legs 为空且 closed 之后不会再启动）。
-		s.closeVideo()
-		s.closeAudio()
-	}
+	s.closeAudio()
+	s.closeVideo()
 	return nil
 }
