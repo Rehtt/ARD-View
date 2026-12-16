@@ -16,7 +16,7 @@ func main() {
 			Height:  640,
 			Content: nativeui.View(ui.Home),
 		})
-		ui.SetWindowHandle(w.NativeHandle)
+		ui.SetSessionWindow(w)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

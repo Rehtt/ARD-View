@@ -1,6 +1,17 @@
 package ui
 
-import "github.com/Rehtt/ard-view/internal/winhook"
+import (
+	"github.com/Rehtt/ard-view/internal/winhook"
+	"github.com/egoist/mygo"
+)
+
+var setNativeFullscreen func(bool)
+
+// SetSessionWindow 绑定会话所在的原生窗口，供全屏切换和系统键转发使用。
+func SetSessionWindow(w *mygo.Window) {
+	SetWindowHandle(w.NativeHandle)
+	setNativeFullscreen = w.SetFullScreen
+}
 
 // SetWindowHandle 注入取得本窗口原生句柄（Windows 上是 HWND）的函数，用于判断本窗口是否在前台。
 func SetWindowHandle(f func() uintptr) { setWindowHandle(f) }

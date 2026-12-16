@@ -228,6 +228,22 @@
   "@resolution": {
     "description": "Resolution menu."
   },
+  "menuView": "View",
+  "@menuView": {
+    "description": "Session view menu."
+  },
+  "viewNormal": "Normal window",
+  "@viewNormal": {
+    "description": "Session view mode."
+  },
+  "viewWindowedFullscreen": "Windowed fullscreen",
+  "@viewWindowedFullscreen": {
+    "description": "Session view mode."
+  },
+  "viewFullscreen": "Full screen",
+  "@viewFullscreen": {
+    "description": "Session view mode."
+  },
   "menuStatus": "Status",
   "@menuStatus": {
     "description": "Header menu."

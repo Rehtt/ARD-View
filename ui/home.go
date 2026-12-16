@@ -307,6 +307,7 @@ func Home() { App(dialReal, newFileStore())() }
 
 // activeSession 是一次已建立的会话，只在主线程上访问。
 type activeSession struct {
+	view   *sessionView
 	remote Remote
 	bitmap *ui.Bitmap
 	info   *ui.Signal[string] // 顶栏文字：名字和分辨率
@@ -558,6 +559,7 @@ func (a *activeSession) ready(active ui.Reader[bool]) bool {
 func (a *activeSession) close() {
 	if !a.closed {
 		a.closed = true
+		a.view.selectMode(normalWindow)
 		a.cancelStats()
 		if a.cancelFit != nil {
 			a.cancelFit()
@@ -702,7 +704,7 @@ func (a *activeSession) startStats(c *ui.Context) {
 
 // statsMenuButton 是顶栏的统计项显示菜单。
 func (a *activeSession) statsMenuButton(show showStats) {
-	ui.MenuButton(locales.MenuStatus(), func(m *ui.Menu) {
+	a.view.menuButton(locales.MenuStatus(), func(m *ui.Menu) {
 		toggle := func(name string, sig *ui.Signal[bool]) {
 			m.Item(name).Checked(sig.Peek()).OnClick(func() {
 				sig.Set(!sig.Peek())
@@ -722,7 +724,7 @@ func (a *activeSession) statsMenuButton(show showStats) {
 
 // inputMenuButton 是顶栏的输入设置菜单。
 func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys func(bool), settings *profiles.Settings, persist func()) {
-	ui.MenuButton(locales.MenuInput(), func(m *ui.Menu) {
+	a.view.menuButton(locales.MenuInput(), func(m *ui.Menu) {
 		m.Item(locales.ForwardSystemKeys()).Checked(systemKeys.Peek()).OnClick(func() {
 			setKeys(!systemKeys.Peek())
 			a.img.Focus()
@@ -753,7 +755,7 @@ func (a *activeSession) inputMenuButton(systemKeys *ui.Signal[bool], setKeys fun
 
 // displayMenuButton 是顶栏的显示器选择菜单，当前显示器打勾；勾选以 Mac 回来的布局为准。
 func (a *activeSession) displayMenuButton() {
-	ui.MenuButton(locales.MenuDisplay(), func(m *ui.Menu) {
+	a.view.menuButton(locales.MenuDisplay(), func(m *ui.Menu) {
 		cur := a.curDisplay.Peek()
 		for i, d := range a.displays {
 			label := locales.DisplayItem(i+1, d.Points.Dx(), d.Points.Dy())
@@ -803,7 +805,7 @@ const scaleFit = 3
 
 // scaleMenuButton 是顶栏的缩放选择菜单，当前选中的项打勾。
 func (a *activeSession) scaleMenuButton(sel *ui.Signal[int]) {
-	ui.MenuButton(locales.Scale(), func(m *ui.Menu) {
+	a.view.menuButton(locales.Scale(), func(m *ui.Menu) {
 		for i, ch := range scaleChoices {
 			m.Item(ch.label()).Checked(sel.Peek() == i).OnClick(func() {
 				sel.Set(i)
@@ -840,7 +842,7 @@ func hpResIndex(i int) int {
 
 // hpResMenuButton 是高性能会话顶栏的分辨率菜单，当前选中的项打勾。
 func (a *activeSession) hpResMenuButton(sel *ui.Signal[int]) {
-	ui.MenuButton(locales.Resolution(), func(m *ui.Menu) {
+	a.view.menuButton(locales.Resolution(), func(m *ui.Menu) {
 		for i, ch := range hpResChoices {
 			m.Item(ch.label()).Checked(sel.Peek() == i).OnClick(func() {
 				sel.Set(i)
@@ -1206,6 +1208,7 @@ func App(dial Dialer, store Store) func() {
 				startPreset = input.PresetMac
 			}
 			a := &activeSession{
+				view:        newSessionView(c, setNativeFullscreen),
 				remote:      r,
 				hp:          hp,
 				hpDiag:      &hpDiag{},
@@ -1575,8 +1578,9 @@ func App(dial Dialer, store Store) func() {
 		}
 
 		ui.Show(func() bool { return current.Get() != nil }, func() {
+			a := current.Peek()
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Padding(s.Pad(6, 8))).Children(func() {
+				a.view.toolbar(func() {
 					ui.Text(func() string {
 						if a := current.Get(); a != nil {
 							return headerText(a.info.Get(), a.stats.Get(), show)
@@ -1584,50 +1588,57 @@ func App(dial Dialer, store Store) func() {
 						return ""
 					}).Style(s.NoWrap(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)) // 窗口窄时截断顶栏文字，按钮不被挤出
 					ui.Spacer()
-					if a := current.Peek(); a != nil {
-						if a.hp {
-							a.hpResMenuButton(hpResSel)
-						} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
-							ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
-							a.scaleMenuButton(scaleSel)
-						}
-						a.statsMenuButton(show)
-						a.inputMenuButton(systemKeys, userSetKeys, &settings, persist)
-						a.fileMenuButton(c)
-						a.presetButton(func(toPC bool) {
-							settings.CtrlAsCommand = !toPC
-							presetKeys(toPC)
-							persist()
-						})
+					a.viewMenuButton()
+					if a.hp {
+						a.hpResMenuButton(hpResSel)
+					} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
+						ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
+						a.scaleMenuButton(scaleSel)
 					}
+					a.statsMenuButton(show)
+					a.inputMenuButton(systemKeys, userSetKeys, &settings, persist)
+					a.fileMenuButton(c)
+					a.presetButton(func(toPC bool) {
+						settings.CtrlAsCommand = !toPC
+						presetKeys(toPC)
+						persist()
+					})
+
 					ui.Button(locales.Disconnect()).OnClick(disconnect)
 				})
-				// 高性能会话的诊断行，放在顶栏下面，不遮挡画面。
-				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && show.debug.Get() && a.diag.Get() != "" }, func() {
-					ui.Text(func() string {
-						if a := current.Get(); a != nil && a.hp {
-							return a.diag.Get()
-						}
-						return ""
-					}).Style(s.FontSize(11), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
-				})
-				// 收不到 UDP 的提示，可换行，只在高性能会话显示。
-				ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && a.hpHint.Get() != "" }, func() {
-					ui.Text(func() string {
-						if a := current.Get(); a != nil && a.hp {
-							return a.hpHint.Get()
-						}
-						return ""
-					}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
-				})
-				// 文件拖拽悬停提示，放在顶栏下方，显示实际的 Mac 上传目标目录。
-				ui.Show(func() bool { a := current.Get(); return a != nil && a.dragOver.Get() }, func() {
-					ui.Text(func() string {
-						if a := current.Get(); a != nil {
-							return locales.FileDropHint(a.files.uploadDir)
-						}
-						return ""
-					}).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
+				// 提示在普通窗口中紧随顶栏，在全屏时贴在画面底部。
+				ui.Column().IgnoreInput(true).Style(s.Width(s.Fill), s.Position(func() s.PositionMode {
+					if a.view.mode.Get() == normalWindow {
+						return s.Relative
+					}
+					return s.Absolute
+				}), s.Bottom(0), s.ZIndex(1), s.Background(s.Palette.Surface)).Children(func() {
+					ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && show.debug.Get() && a.diag.Get() != "" }, func() {
+						ui.Text(func() string {
+							if a := current.Get(); a != nil && a.hp {
+								return a.diag.Get()
+							}
+							return ""
+						}).Style(s.FontSize(11), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
+					})
+					// 收不到 UDP 的提示，可换行，只在高性能会话显示。
+					ui.Show(func() bool { a := current.Get(); return a != nil && a.hp && a.hpHint.Get() != "" }, func() {
+						ui.Text(func() string {
+							if a := current.Get(); a != nil && a.hp {
+								return a.hpHint.Get()
+							}
+							return ""
+						}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
+					})
+					// 文件拖拽悬停提示，放在顶栏下方，显示实际的 Mac 上传目标目录。
+					ui.Show(func() bool { a := current.Get(); return a != nil && a.dragOver.Get() }, func() {
+						ui.Text(func() string {
+							if a := current.Get(); a != nil {
+								return locales.FileDropHint(a.files.uploadDir)
+							}
+							return ""
+						}).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"), s.Padding(s.Pad(0, 8)), s.MinWidth(0))
+					})
 				})
 				ui.Dynamic(func() {
 					a := current.Peek()
@@ -1769,6 +1780,7 @@ func (a *activeSession) bindMouse(img ui.Element, reverseScroll func() bool) {
 		}
 	})
 	img.OnPointerMove(func(x, y float32) {
+		a.view.atEdge(a.mask == 0 && y >= 0 && y < 4)
 		a.pointer.Set(ui.Point{X: x, Y: y})
 		if px, py, inside, ok := convert(x, y); ok && inside {
 			a.queue.Pointer(a.mask, px, py)
@@ -1776,6 +1788,7 @@ func (a *activeSession) bindMouse(img ui.Element, reverseScroll func() bool) {
 	})
 	img.OnHover(func(over bool) {
 		if !over {
+			a.view.atEdge(false)
 			a.pointer.Set(ui.Point{X: -1, Y: -1})
 		}
 	})

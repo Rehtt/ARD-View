@@ -775,7 +775,7 @@ func (a *activeSession) bindFileDrop() {
 
 // fileMenuButton 是顶栏的“文件”菜单：上传本地文件，或下载 Mac 文件。
 func (a *activeSession) fileMenuButton(c *ui.Context) {
-	ui.MenuButton(locales.MenuFile(), func(m *ui.Menu) {
+	a.view.menuButton(locales.MenuFile(), func(m *ui.Menu) {
 		m.Item(locales.UploadFiles()).OnClick(func() {
 			a.img.Focus()
 			a.chooseUpload(c)

@@ -804,6 +804,70 @@ func (msgs Messages) Resolution() string {
 	return Catalog.Format(msgs.locale, "resolution", nil)
 }
 
+// MenuView says "View"
+// in the language the app shows.
+//
+// Session view menu.
+func MenuView() string {
+	return i18n.Say(func(l string) string { return In(l).MenuView() })
+}
+
+// MenuView says "View"
+// in the language of msgs.
+//
+// Session view menu.
+func (msgs Messages) MenuView() string {
+	return Catalog.Format(msgs.locale, "menuView", nil)
+}
+
+// ViewNormal says "Normal window"
+// in the language the app shows.
+//
+// Session view mode.
+func ViewNormal() string {
+	return i18n.Say(func(l string) string { return In(l).ViewNormal() })
+}
+
+// ViewNormal says "Normal window"
+// in the language of msgs.
+//
+// Session view mode.
+func (msgs Messages) ViewNormal() string {
+	return Catalog.Format(msgs.locale, "viewNormal", nil)
+}
+
+// ViewWindowedFullscreen says "Windowed fullscreen"
+// in the language the app shows.
+//
+// Session view mode.
+func ViewWindowedFullscreen() string {
+	return i18n.Say(func(l string) string { return In(l).ViewWindowedFullscreen() })
+}
+
+// ViewWindowedFullscreen says "Windowed fullscreen"
+// in the language of msgs.
+//
+// Session view mode.
+func (msgs Messages) ViewWindowedFullscreen() string {
+	return Catalog.Format(msgs.locale, "viewWindowedFullscreen", nil)
+}
+
+// ViewFullscreen says "Full screen"
+// in the language the app shows.
+//
+// Session view mode.
+func ViewFullscreen() string {
+	return i18n.Say(func(l string) string { return In(l).ViewFullscreen() })
+}
+
+// ViewFullscreen says "Full screen"
+// in the language of msgs.
+//
+// Session view mode.
+func (msgs Messages) ViewFullscreen() string {
+	return Catalog.Format(msgs.locale, "viewFullscreen", nil)
+}
+
 // MenuStatus says "Status"
 // in the language the app shows.
 //
