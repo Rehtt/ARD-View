@@ -1253,10 +1253,19 @@ func App(dial Dialer, store Store) func() {
 				autoKeys = nil
 				applyKeys(settings.SystemKeys)
 			}
+			reportDisconnect := func(err error) {
+				c.Post(func() {
+					if a.closed {
+						return
+					}
+					a.close()
+					current.Set(nil)
+					errText.Set(locales.ConnectionLost(err.Error()))
+				})
+			}
 			go func() {
-				// 发送出错说明连接已不可用：关闭 Remote，读 goroutine 随之出错并走断开路径。
 				if err := a.queue.Run(); err != nil {
-					_ = r.Close()
+					reportDisconnect(err)
 				}
 			}()
 			go a.clip.run(r.SendPasteboard)
@@ -1334,14 +1343,7 @@ func App(dial Dialer, store Store) func() {
 				for {
 					u, err := r.ReadUpdate()
 					if err != nil {
-						c.Post(func() {
-							if a.closed {
-								return
-							}
-							a.close()
-							current.Set(nil)
-							errText.Set(locales.ConnectionLost(err.Error()))
-						})
+						reportDisconnect(err)
 						return
 					}
 					if slices.Contains(u.MiscStatus, 2) && clipFromMac.Load() {

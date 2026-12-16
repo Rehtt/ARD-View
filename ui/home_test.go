@@ -689,6 +689,28 @@ func TestDisconnectButton(t *testing.T) {
 	}
 }
 
+type scrollWriteFailure struct{ *fakeRemote }
+
+func (scrollWriteFailure) SendScroll(int, int, int, int) error {
+	return errors.New("滚轮写入失败")
+}
+
+func TestInputWriteFailureShowsCause(t *testing.T) {
+	tt, dialed, reply := setup(t)
+	defer tt.Close()
+	r := newFakeRemote()
+	reply <- func() (Remote, error) { return scrollWriteFailure{r}, nil }
+	doubleClick(t, tt, "mac.local")
+	waitDial(t, tt, dialed)
+	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })
+	box := withFrame(t, tt, r, 80, 60)
+	tt.Wheel(box.Center(), 0, 40, false, 0)
+	until(t, tt, "原始输入错误", func() bool { return tt.HasExactText("连接已断开：滚轮写入失败") })
+	if !tt.HasExactText("保存的设备") || r.closes.Load() != 1 {
+		t.Fatalf("断开后页面 %q，Close 调用 %d 次", tt.Texts(), r.closes.Load())
+	}
+}
+
 func TestFrameUpdatesBitmap(t *testing.T) {
 	tt, r := connectOK(t)
 	// 帧缓冲换成 16×12 并报告尺寸变化，顶栏应显示新尺寸。

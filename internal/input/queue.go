@@ -1,6 +1,11 @@
 package input
 
-import "sync"
+import (
+	"errors"
+	"sync"
+
+	"github.com/Rehtt/ard-view/internal/session"
+)
 
 // Sender 是实际发送鼠标事件的一端，*session.Session 满足它。
 type Sender interface {
@@ -83,7 +88,7 @@ func (q *Queue) wake() {
 	}
 }
 
-// Run 在调用者的 goroutine 里循环发送，直到 Close 或某次发送出错，返回该错误（Close 时返回 nil）。
+// Run 依次发送输入，跳过本地拒绝的事件。关闭队列时返回 nil，写入失败时返回该错误。
 func (q *Queue) Run() error {
 	for {
 		q.mu.Lock()
@@ -106,17 +111,30 @@ func (q *Queue) Run() error {
 			}
 			continue
 		}
+		if err := q.send(ev); err != nil && !errors.Is(err, session.ErrInvalidInput) {
+			return err
+		}
+	}
+}
+
+func (q *Queue) send(ev event) error {
+	if ev.key {
+		return q.s.SendKey(ev.keysym, ev.down)
+	}
+	for {
 		var err error
-		if ev.key {
-			err = q.s.SendKey(ev.keysym, ev.down)
-		} else if ev.scroll {
+		if ev.scroll {
 			err = q.s.SendScroll(ev.dx, ev.dy, ev.x, ev.y)
 		} else {
 			err = q.s.SendPointer(ev.mask, ev.x, ev.y)
 		}
-		if err != nil {
+		outside, ok := errors.AsType[*session.PointOutsideError](err)
+		if !ok || outside.Bounds.Empty() {
 			return err
 		}
+		// 读线程可能已缩小桌面。用新边界重发同一事件，以免丢失拖拽中的按键抬起。
+		ev.x = max(outside.Bounds.Min.X, min(ev.x, outside.Bounds.Max.X-1))
+		ev.y = max(outside.Bounds.Min.Y, min(ev.y, outside.Bounds.Max.Y-1))
 	}
 }
 

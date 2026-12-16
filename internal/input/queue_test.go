@@ -2,8 +2,11 @@ package input
 
 import (
 	"errors"
+	"image"
 	"sync"
 	"testing"
+
+	"github.com/Rehtt/ard-view/internal/session"
 )
 
 type call struct {
@@ -152,6 +155,56 @@ func TestSendErrorStopsRun(t *testing.T) {
 		t.Fatalf("得到 %v", err)
 	}
 }
+
+type resizedSender struct {
+	fakeSender
+	bounds image.Rectangle
+}
+
+func (s *resizedSender) SendPointer(mask uint8, x, y int) error {
+	if p := image.Pt(x, y); !p.In(s.bounds) {
+		return &session.PointOutsideError{Point: p, Bounds: s.bounds}
+	}
+	return s.fakeSender.SendPointer(mask, x, y)
+}
+
+func (s *resizedSender) SendScroll(dx, dy, x, y int) error {
+	if p := image.Pt(x, y); !p.In(s.bounds) {
+		return &session.PointOutsideError{Point: p, Bounds: s.bounds}
+	}
+	if dy > 1000 {
+		return session.ErrInvalidInput
+	}
+	return s.fakeSender.SendScroll(dx, dy, x, y)
+}
+
+func TestQueuedInputSurvivesResize(t *testing.T) {
+	sender := &resizedSender{bounds: image.Rect(0, 0, 100, 80)}
+	q := NewQueue(sender)
+	q.Pointer(1, 3, 4)
+	q.Pointer(0, 90, 70)
+	q.Scroll(0, 2000, 0, 0)
+	q.Scroll(0, 40, 1, 70)
+	q.Key(0x61, true)
+	sender.bounds = image.Rect(0, 0, 8, 6)
+	// 键盘写入失败结束 Run，之前的本地校验错误应已处理。
+	stop := errors.New("写入失败")
+	q.s = &stopOnKey{Sender: sender, err: stop}
+	if err := q.Run(); err != stop {
+		t.Fatalf("期望最后的键盘写入错误，得到 %v", err)
+	}
+	want := []call{{a: 1, x: 3, y: 4}, {x: 7, y: 5}, {scroll: true, b: 40, x: 1, y: 5}}
+	if got := sender.got(); !equal(got, want) {
+		t.Fatalf("得到 %+v，期望 %+v", got, want)
+	}
+}
+
+type stopOnKey struct {
+	Sender
+	err error
+}
+
+func (s *stopOnKey) SendKey(uint32, bool) error { return s.err }
 
 func TestCloseStopsRun(t *testing.T) {
 	f := &fakeSender{}

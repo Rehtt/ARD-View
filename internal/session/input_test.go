@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"image"
 	"io"
 	"math"
@@ -55,7 +56,7 @@ func TestInputMessages(t *testing.T) {
 func TestInputRejectsWithoutWriting(t *testing.T) {
 	var wire bytes.Buffer
 	sess := &Session{fb: image.NewRGBA(image.Rect(0, 0, 8, 6)), w: record.NewWriter(&wire, testKey, testIV)}
-	if err := sess.SendScroll(0, 10, 0, 0); err == nil || wire.Len() != 0 {
+	if err := sess.SendScroll(0, 10, 0, 0); !errors.Is(err, ErrInvalidInput) || wire.Len() != 0 {
 		t.Fatalf("未声明滚轮支持：错误 %v，已写 %d 字节", err, wire.Len())
 	}
 	sess.info.Commands[2] = 0x01
@@ -72,7 +73,7 @@ func TestInputRejectsWithoutWriting(t *testing.T) {
 		{"增量过小", func() error { return sess.SendScroll(0, math.MinInt, 0, 0) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.send(); err == nil || wire.Len() != 0 {
+			if err := tc.send(); !errors.Is(err, ErrInvalidInput) || wire.Len() != 0 {
 				t.Fatalf("错误 %v，已写 %d 字节", err, wire.Len())
 			}
 		})
@@ -104,7 +105,9 @@ func TestSendPointerDuringReadUpdateResize(t *testing.T) {
 		}
 	}
 	<-done
-	if err := sess.SendPointer(0, 2, 1); err == nil {
-		t.Fatal("缩回两像素宽后仍接受 x=2")
+	err := sess.SendPointer(0, 2, 1)
+	outside, ok := errors.AsType[*PointOutsideError](err)
+	if !ok || outside.Bounds != image.Rect(0, 0, 2, 2) {
+		t.Fatalf("缩回两像素宽后应返回新的坐标范围，得到 %v", err)
 	}
 }
