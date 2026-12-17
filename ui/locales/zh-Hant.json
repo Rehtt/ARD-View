@@ -1,4 +1,10 @@
 {
+  "showMainWindow": "顯示主視窗",
+  "quickConnect": "快速連線",
+  "quitApp": "結束程式",
+  "minimizeToTray": "最小化至系統匣",
+  "closeMainWindow": "關閉主視窗？",
+  "quitStopsTransfer": "結束程式將關閉檔案傳輸連線，並中斷進行中的傳輸。",
   "@@locale": "zh-Hant",
   "addDevice": "新增裝置",
   "settings": "設定",
@@ -26,6 +32,7 @@
   "configure": "設定…",
   "duplicate": "複製",
   "deleteEllipsis": "刪除…",
+  "connectingToDevice": "正在連線…",
   "connecting": "連線中",
   "errHostEmpty": "主機不能為空",
   "errPortInvalid": "連接埠必須是 1 到 65535 的整數",

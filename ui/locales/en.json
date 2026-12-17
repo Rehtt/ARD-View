@@ -1,4 +1,10 @@
 {
+  "showMainWindow": "Show main window",
+  "quickConnect": "Quick connect",
+  "quitApp": "Quit",
+  "minimizeToTray": "Minimize to tray",
+  "closeMainWindow": "Close the main window?",
+  "quitStopsTransfer": "Quitting will close the file transfer connection and stop any transfers in progress.",
   "@@locale": "en",
   "addDevice": "Add device",
   "@addDevice": {
@@ -140,6 +146,7 @@
   "@deleteEllipsis": {
     "description": "Menu item that deletes a device."
   },
+  "connectingToDevice": "Connecting…",
   "connecting": "Connecting",
   "@connecting": {
     "description": "Accessible name of the connecting spinner."

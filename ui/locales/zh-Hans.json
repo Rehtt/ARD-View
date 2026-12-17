@@ -1,4 +1,10 @@
 {
+  "showMainWindow": "显示主界面",
+  "quickConnect": "快速连接",
+  "quitApp": "退出程序",
+  "minimizeToTray": "最小化到托盘",
+  "closeMainWindow": "关闭主界面？",
+  "quitStopsTransfer": "退出将关闭文件传输连接，并中断正在进行的传输。",
   "@@locale": "zh-Hans",
   "addDevice": "添加设备",
   "settings": "设置",
@@ -26,6 +32,7 @@
   "configure": "配置…",
   "duplicate": "复制",
   "deleteEllipsis": "删除…",
+  "connectingToDevice": "正在连接…",
   "connecting": "连接中",
   "errHostEmpty": "主机不能为空",
   "errPortInvalid": "端口必须是 1 到 65535 的整数",

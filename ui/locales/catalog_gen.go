@@ -36,6 +36,78 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
+// ShowMainWindow says "Show main window"
+// in the language the app shows.
+func ShowMainWindow() string {
+	return i18n.Say(func(l string) string { return In(l).ShowMainWindow() })
+}
+
+// ShowMainWindow says "Show main window"
+// in the language of msgs.
+func (msgs Messages) ShowMainWindow() string {
+	return Catalog.Format(msgs.locale, "showMainWindow", nil)
+}
+
+// QuickConnect says "Quick connect"
+// in the language the app shows.
+func QuickConnect() string {
+	return i18n.Say(func(l string) string { return In(l).QuickConnect() })
+}
+
+// QuickConnect says "Quick connect"
+// in the language of msgs.
+func (msgs Messages) QuickConnect() string {
+	return Catalog.Format(msgs.locale, "quickConnect", nil)
+}
+
+// QuitApp says "Quit"
+// in the language the app shows.
+func QuitApp() string {
+	return i18n.Say(func(l string) string { return In(l).QuitApp() })
+}
+
+// QuitApp says "Quit"
+// in the language of msgs.
+func (msgs Messages) QuitApp() string {
+	return Catalog.Format(msgs.locale, "quitApp", nil)
+}
+
+// MinimizeToTray says "Minimize to tray"
+// in the language the app shows.
+func MinimizeToTray() string {
+	return i18n.Say(func(l string) string { return In(l).MinimizeToTray() })
+}
+
+// MinimizeToTray says "Minimize to tray"
+// in the language of msgs.
+func (msgs Messages) MinimizeToTray() string {
+	return Catalog.Format(msgs.locale, "minimizeToTray", nil)
+}
+
+// CloseMainWindow says "Close the main window?"
+// in the language the app shows.
+func CloseMainWindow() string {
+	return i18n.Say(func(l string) string { return In(l).CloseMainWindow() })
+}
+
+// CloseMainWindow says "Close the main window?"
+// in the language of msgs.
+func (msgs Messages) CloseMainWindow() string {
+	return Catalog.Format(msgs.locale, "closeMainWindow", nil)
+}
+
+// QuitStopsTransfer says "Quitting will close the file transfer connection and stop any transfers in progress."
+// in the language the app shows.
+func QuitStopsTransfer() string {
+	return i18n.Say(func(l string) string { return In(l).QuitStopsTransfer() })
+}
+
+// QuitStopsTransfer says "Quitting will close the file transfer connection and stop any transfers in progress."
+// in the language of msgs.
+func (msgs Messages) QuitStopsTransfer() string {
+	return Catalog.Format(msgs.locale, "quitStopsTransfer", nil)
+}
+
 // AddDevice says "Add device"
 // in the language the app shows.
 //
@@ -450,6 +522,18 @@ func DeleteEllipsis() string {
 // Menu item that deletes a device.
 func (msgs Messages) DeleteEllipsis() string {
 	return Catalog.Format(msgs.locale, "deleteEllipsis", nil)
+}
+
+// ConnectingToDevice says "Connecting…"
+// in the language the app shows.
+func ConnectingToDevice() string {
+	return i18n.Say(func(l string) string { return In(l).ConnectingToDevice() })
+}
+
+// ConnectingToDevice says "Connecting…"
+// in the language of msgs.
+func (msgs Messages) ConnectingToDevice() string {
+	return Catalog.Format(msgs.locale, "connectingToDevice", nil)
 }
 
 // Connecting says "Connecting"

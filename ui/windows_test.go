@@ -1,40 +1,68 @@
 package ui
 
 import (
-	"github.com/Rehtt/ard-view/ui/locales"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+	"context"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Rehtt/ard-view/internal/session"
+	"github.com/Rehtt/ard-view/ui/locales"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // appTester 将输入交给当前窗口，同时推进所有窗口的事件循环。
 type appTester struct {
 	*ui.Tester
-	home    *ui.Tester
-	windows []*testSessionWindow
-	pending []func()
-	onClose func(*mygo.CloseEvent)
-	closed  bool
+	home              *ui.Tester
+	windows           []*testSessionWindow
+	pending           []func()
+	onClose           func(*mygo.CloseEvent)
+	closed            bool
+	hidden, minimized bool
+	tray              testTray
 }
 
 func newAppTester(dial Dialer, store Store) *appTester {
 	t := &appTester{}
-	t.home = ui.NewTester(app(dial, store, t, t.open), 960, 640)
-	t.Tester = t.home
+	t.mountHome(dial, store, func() (systemTray, error) { return &t.tray, nil })
 	return t
 }
-func (t *appTester) open(title string, mount func(sessionWindow), closed func()) sessionWindow {
-	w := &testSessionWindow{title: title, app: t, closed: closed}
+func (t *appTester) mountHome(dial Dialer, store Store, newTray func() (systemTray, error)) {
+	t.home = ui.NewTester(app(dial, store, testMainWindow{t}, t.open, newTray), 960, 640)
+	t.Tester = t.home
+}
+func (t *appTester) Show()             { t.hidden = false }
+func (t *appTester) Hide()             { t.hidden = true; t.home.SetWindowActive(false) }
+func (t *appTester) IsMinimized() bool { return t.minimized }
+func (t *appTester) Restore()          { t.minimized = false }
+
+type testMainWindow struct{ *appTester }
+
+func (t testMainWindow) Focus() {
+	t.SetWindowActive(false)
+	t.Tester = t.home
+	t.home.SetWindowActive(true)
+}
+
+type testTray struct {
+	menu      *mygo.Menu
+	destroyed bool
+}
+
+func (t *testTray) SetMenu(m *mygo.Menu) { t.menu = m }
+func (t *testTray) Destroy()             { t.destroyed = true }
+func (t *appTester) open(opts mygo.WindowOptions, mount func(sessionWindow), closed func()) sessionWindow {
+	w := &testSessionWindow{title: opts.Title, app: t, closed: closed}
 	t.windows = append(t.windows, w)
 	t.pending = append(t.pending, func() {
 		if w.closed == nil {
 			return
 		}
 		clip := t.Clipboard()
-		w.view = ui.NewTester(func() { mount(w) }, 960, 640)
+		w.view = ui.NewTester(func() { mount(w) }, float32(opts.Width), float32(opts.Height))
 		w.Focus()
 		if clip != "" {
 			w.view.SetWindowActive(false)
@@ -245,4 +273,59 @@ func TestQuitWithSessionsAsksConfirm(t *testing.T) {
 	if r.closes.Load() < 1 {
 		t.Fatal("会话应断开")
 	}
+}
+
+func TestCloseLoadingWindowCancelsOnlyItsDial(t *testing.T) {
+	first, second := hpProfile(), devProfile()
+	second.ID, second.Host = "other", "other.local"
+	dec := &fakeDecoder{}
+	useDecoder(t, dec, nil)
+	type attempt struct {
+		ctx   context.Context
+		reply chan Remote
+	}
+	calls := make(chan attempt, 3)
+	dial := func(ctx context.Context, _ string, _ int, _, _ string, _ session.Options) (Remote, error) {
+		a := attempt{ctx, make(chan Remote, 1)}
+		calls <- a
+		return <-a.reply, nil
+	}
+	tt := newAppTester(dial, newFakeStore(first, second))
+	defer tt.Close()
+	connect := func(index int) attempt {
+		t.Helper()
+		chooseTrayItem(tt.tray.menu.Items()[1].Submenu[index])
+		until(t, tt, "拨号", func() bool { return len(calls) > 0 })
+		return <-calls
+	}
+	a := connect(0)
+	w := tt.windows[0]
+	b := connect(1)
+	other := tt.windows[1]
+	w.minimized = true
+	chooseTrayItem(tt.tray.menu.Items()[1].Submenu[0])
+	settle(tt)
+	if tt.Tester != w.view || w.minimized || len(calls) != 0 || len(tt.windows) != 2 {
+		t.Fatal("重复连接应激活原加载窗口")
+	}
+	tt.requestClose()
+	tt.Frame()
+	if tt.home.HasText(locales.ConfirmQuitSessions(1)) || tt.home.HasText(locales.ConfirmQuitSessions(2)) || tt.home.HasText(locales.InSession()) || !tt.home.HasExactText(locales.QuitApp()) {
+		t.Fatal("加载中的窗口不应计入已连接的会话")
+	}
+	if err := tt.home.Click(locales.Cancel()); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if a.ctx.Err() == nil || b.ctx.Err() != nil {
+		t.Fatal("关闭一个窗口应只取消该次拨号")
+	}
+	late := newFakeRemote()
+	a.reply <- late
+	until(t, tt, "释放迟到的资源", func() bool { return late.closes.Load() == 1 && dec.closed.Load() == 1 })
+	if len(tt.windows) != 1 || tt.windows[0] != other {
+		t.Fatal("迟到的结果不应重开窗口")
+	}
+	b.reply <- newFakeRemote()
+	until(t, tt, "另一设备连接成功", func() bool { return other.view.HasExactText(locales.Disconnect()) })
 }

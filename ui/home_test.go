@@ -651,11 +651,18 @@ func TestConnectingShown(t *testing.T) {
 	tt, dialed, reply := setup(t)
 	doubleClick(t, tt, "mac.local")
 	waitDial(t, tt, dialed)
+	if len(tt.windows) != 1 || !tt.windows[0].view.HasExactText("正在连接…") || tt.home.HasText("正在远程") {
+		t.Fatal("设备卡片拨号期间应打开加载窗口")
+	}
+	w := tt.windows[0]
 	if _, ok := tt.Find("连接中"); !ok {
 		t.Fatal("拨号期间应显示旋转指示")
 	}
 	reply <- func() (Remote, error) { return nil, errors.New("x") }
 	until(t, tt, "错误文字", func() bool { return tt.HasExactText("连接失败：mac.local · x") })
+	if len(tt.windows) != 1 || tt.windows[0] != w || !w.view.HasText("mac.local · x") {
+		t.Fatal("失败应使用原加载窗口")
+	}
 	if _, ok := tt.Find("连接中"); ok {
 		t.Fatal("失败后不应再显示旋转指示")
 	}
@@ -2294,8 +2301,8 @@ func TestAskPasswordFailureDoesNotSave(t *testing.T) {
 	if n := len(st.setCalls()); n != 0 {
 		t.Fatalf("连接失败不应保存密码，实际 %d 次", n)
 	}
-	if !tt.HasExactText("无凭据") {
-		t.Fatalf("仍应显示无凭据，实际：%q", tt.Texts())
+	if !tt.home.HasExactText("无凭据") {
+		t.Fatalf("设备卡片仍应显示无凭据，实际：%q", tt.home.Texts())
 	}
 }
 

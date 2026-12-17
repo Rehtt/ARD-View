@@ -304,7 +304,7 @@ func dialReal(ctx context.Context, host string, port int, user, password string,
 }
 
 // Home 是应用的根视图，使用真实的网络连接。
-func Home(w *mygo.Window) { app(dialReal, newFileStore(), w, openNativeSession)() }
+func Home(w *mygo.Window) { app(dialReal, newFileStore(), w, openNativeSession, newNativeTray)() }
 
 // activeSession 是一次已建立的会话，只在主线程上访问。
 type activeSession struct {
@@ -993,7 +993,7 @@ func (a *activeSession) bindScale() {
 
 // App 返回使用 dial 建立连接、用 store 保存设备的根视图。
 // store.Load 在这里同步调用一次（配置文件很小）；其余存储调用都在后台 goroutine。
-func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func() {
+func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, createTray func() (systemTray, error)) func() {
 	return func() {
 		c := ui.Current()
 
@@ -1022,7 +1022,13 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 				prompts = prompts[1:]
 			}
 		}
-		askPassword := func(p profiles.Profile, files bool) { prompts = append(prompts, newAskForm(p, files)); nextPrompt() }
+		showHome := func() {
+			main.Show()
+			if main.IsMinimized() {
+				main.Restore()
+			}
+			main.Focus()
+		}
 		ui.Watch(asking.Get, func(now, prev *askForm) {
 			if prev != nil && !prev.submitted {
 				remove(prev.p.ID)
@@ -1188,33 +1194,49 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 				applyKeys(prev)
 			}
 		}
-		confirmQuit := ui.NewSignal(false)
+		confirmQuit := ui.NewSignal(noClosePrompt)
 
 		sessionCount := func() int {
 			changed.Get()
 			n := 0
 			for _, e := range entries {
-				if e.window != nil {
+				if e.connected() {
 					n++
 				}
 			}
-			if transfer.Get() != nil {
-				n++
-			}
 			return n
 		}
+		hasConnections := func() bool { return sessionCount() > 0 || transfer.Get() != nil }
 		quitting := false
+		quit := func() {
+			quitting = true
+			cancelDial()
+			main.Close()
+		}
+		var tray systemTray
 		var offClose func()
 		if main != nil {
+			if t, err := createTray(); err == nil {
+				tray = t
+			}
 			offClose = main.OnClose(func(ev *mygo.CloseEvent) {
-				if !quitting && sessionCount() > 0 {
+				if quitting {
+					return
+				}
+				if tray != nil {
 					ev.PreventDefault()
-					confirmQuit.Set(true)
+					confirmQuit.Set(chooseHideOrQuit)
+				} else if hasConnections() {
+					ev.PreventDefault()
+					confirmQuit.Set(confirmDisconnect)
 				}
 			})
 		}
 		ui.OnCleanup(func() {
 			viewGone = true
+			if tray != nil {
+				tray.Destroy()
+			}
 			if offClose != nil {
 				offClose()
 			}
@@ -1224,12 +1246,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 			}
 			cancelDial()
 			for id, e := range entries {
-				if e.session != nil {
-					e.session.close()
-				} else if e.release != nil {
-					e.release()
-					e.release = nil
-				}
+				e.close()
 				delete(entries, id)
 				if e.window != nil {
 					e.window.Close()
@@ -1481,46 +1498,60 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 			}
 			errText.Set("")
 			entry := entries[p.ID]
+			ctx, cancel := context.WithCancel(dialCtx)
+			entry.cancel = cancel
+			if !forTransfer {
+				entry.result = ui.NewSignal[*dialResult](nil)
+				windowOpts := mygo.WindowOptions{Title: p.Title(), Width: 960, Height: 640}
+				entry.window = open(windowOpts, func(w sessionWindow) {
+					ui.DynamicOn(entry.result.Get, func(result *dialResult) {
+						if entries[p.ID] != entry {
+							return
+						}
+						switch {
+						case result == nil:
+							connectionStatus(p.Title(), nil, w.Close)
+						case result.err != nil:
+							connectionStatus(p.Title(), result.err, w.Close)
+						default:
+							start(result.remote, result.decoder, p, w, entry)
+						}
+					})
+				}, func() {
+					if entries[p.ID] == entry {
+						remove(p.ID)
+						entry.close()
+					}
+				})
+			}
 			go func() {
-				// 高性能：拨号前先建解码器，失败就不拨号，也不退回标准模式。
-				var dec videoDecoder
+				result := &dialResult{}
 				if opts.HighPerformance {
-					d, derr := newVideoDecoder()
-					if derr != nil {
-						c.Post(func() {
-							if viewGone {
-								return
-							}
-							remove(p.ID)
-							errText.Set(locales.ConnectionFailed(p.Title() + " · " + derr.Error()))
-						})
-						return
-					}
-					dec = d
+					result.decoder, result.err = newVideoDecoder()
 				}
-				r, err := dial(dialCtx, p.Host, p.EffectivePort(), p.User, pw, opts)
-				// 界面退出后，Post 可能不再执行。拨号结果在交给主线程前由取消回调负责清理。
-				release := func() {
-					if err == nil {
-						_ = r.Close()
-					}
-					if dec != nil {
-						dec.Close()
-					}
+				if result.err == nil && ctx.Err() == nil {
+					result.remote, result.err = dial(ctx, p.Host, p.EffectivePort(), p.User, pw, opts)
 				}
-				stopRelease := context.AfterFunc(dialCtx, release)
+				// 主界面退出后 Post 可能不再执行，取消回调接管尚未交付的结果。
+				stopRelease := context.AfterFunc(ctx, result.close)
 				c.Post(func() {
 					if !stopRelease() {
 						return
 					}
-					if viewGone {
-						release()
+					defer cancel()
+					if ctx.Err() != nil || entries[p.ID] != entry {
+						result.close()
 						return
 					}
-					if err != nil {
-						remove(p.ID)
-						release()
-						errText.Set(locales.ConnectionFailed(p.Title() + " · " + err.Error()))
+					if result.err != nil {
+						result.close()
+						if forTransfer {
+							remove(p.ID)
+							errText.Set(locales.ConnectionFailed(p.Title() + " · " + result.err.Error()))
+						} else {
+							entry.result.Set(&dialResult{err: result.err})
+							notify()
+						}
 						return
 					}
 					if saveAfter {
@@ -1535,6 +1566,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 					})
 					if forTransfer {
 						remove(p.ID)
+						r := result.remote
 						sender, ok := fileTransferSupported(r)
 						if !ok {
 							_ = r.Close()
@@ -1554,38 +1586,52 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 						})
 						return
 					}
-					entry.release = release
-
-					entry.window = open(p.Title(), func(w sessionWindow) {
-						if viewGone || entries[p.ID] != entry {
-							return
-						}
-						entry.release = nil
-						start(r, dec, p, w, entry)
-					}, func() {
-						if entries[p.ID] != entry {
-							return
-						}
-						if entry.session != nil {
-							entry.session.close()
-						} else if entry.release != nil {
-							entry.release()
-						}
-						remove(p.ID)
-					})
+					entry.result.Set(result)
 					notify()
 				})
 			}()
 		}
 
-		// 在读取凭据前登记设备，直到失败、取消或窗口关闭才释放 ID。
+		askPassword := func(p profiles.Profile, entry *connectionEntry, fromTray bool) {
+			f := newAskForm(p, entry.transfer)
+			if !fromTray {
+				prompts = append(prompts, f)
+				nextPrompt()
+				return
+			}
+			opts := mygo.WindowOptions{Title: locales.EnterPassword(), Width: 380, Height: 220, UseContentSize: true}
+			entry.window = open(opts, func(w sessionWindow) {
+				panel := ui.Column().Style(s.Padding(16))
+				panel.Children(func() {
+					askDialog(f, panel, func() {
+						if f.submitted || entries[p.ID] != entry {
+							return
+						}
+						f.submitted = true
+						w.Close()
+						dialProfile(p, f.pw.Peek(), f.save.Peek(), false)
+					}, w.Close)
+				})
+			}, func() {
+				if !f.submitted && entries[p.ID] == entry {
+					remove(p.ID)
+				}
+			})
+		}
 
-		connectProfile := func(id string, forTransfer bool) {
+		// 在读取凭据前登记设备，保证每个配置只启动一次连接。
+		connectProfile := func(id string, forTransfer, fromTray bool) {
 			if e := entries[id]; e != nil {
+				if fromTray && e.window == nil && (e.transfer || asking.Peek() != nil && asking.Peek().p.ID == id) {
+					showHome()
+				}
 				e.activate(forTransfer)
 				return
 			}
 			if a := transfer.Peek(); a != nil && (forTransfer || a.profile.ID == id) {
+				if fromTray {
+					showHome()
+				}
 				if a.profile.ID == id && forTransfer {
 					a.fileTransferOpen.Set(true)
 					errText.Set("")
@@ -1606,21 +1652,22 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 			if !ok {
 				return
 			}
-			entries[id] = &connectionEntry{transfer: forTransfer}
+			entry := &connectionEntry{transfer: forTransfer}
+			entries[id] = entry
 			notify()
 			errText.Set("")
 			if !p.SavePassword {
-				askPassword(p, forTransfer)
+				askPassword(p, entry, fromTray)
 				return
 			}
 			go func() {
 				pw, err := store.Password(id)
 				c.Post(func() {
-					if viewGone {
+					if viewGone || entries[id] != entry {
 						return
 					}
-					if err != nil {
-						askPassword(p, forTransfer)
+					if err != nil || pw == "" {
+						askPassword(p, entry, fromTray)
 						return
 					}
 					dialProfile(p, pw, false, forTransfer)
@@ -1683,13 +1730,32 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 			deleting.Set("")
 		}
 		actions := cardActions{
-			connect:    func(id string) { connectProfile(id, false) },
-			transfer:   func(id string) { connectProfile(id, true) },
-			edit:       openEdit,
-			duplicate:  duplicate,
-			remove:     func(id string) { deleting.Set(id) },
-			connected:  func(id string) bool { changed.Get(); e := entries[id]; return e != nil && e.window != nil },
-			connecting: func(id string) bool { changed.Get(); e := entries[id]; return e != nil && e.window == nil },
+			connect:   func(id string) { connectProfile(id, false, false) },
+			transfer:  func(id string) { connectProfile(id, true, false) },
+			edit:      openEdit,
+			duplicate: duplicate,
+			remove:    func(id string) { deleting.Set(id) },
+			connected: func(id string) bool { changed.Get(); return entries[id].connected() },
+			connecting: func(id string) bool {
+				changed.Get()
+				e := entries[id]
+				return e != nil && (e.result == nil || e.result.Peek() == nil)
+			},
+		}
+
+		if tray != nil {
+			quickConnect := func(id string) { c.Post(func() { connectProfile(id, false, true) }) }
+			trayQuit := func() {
+				c.Post(func() {
+					if hasConnections() {
+						showHome()
+						confirmQuit.Set(confirmDisconnect)
+					} else {
+						quit()
+					}
+				})
+			}
+			ui.Effect(func() { tray.SetMenu(trayMenu(locales.In(c.Locale()), list.Get(), showHome, quickConnect, trayQuit)) })
 		}
 
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Padding(16)).Children(func() {
@@ -1728,12 +1794,27 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow) func
 					dialProfile(f.p, f.pw.Peek(), f.save.Peek(), f.transfer)
 				}, func() { asking.Set(nil) })
 			})
-			ui.Dialog(confirmQuit, func(panel ui.Element) {
-				panel.Style(s.Width(360), s.Gap(8))
-				ui.Text(func() string { return locales.ConfirmQuitSessions(sessionCount()) })
+			ui.DialogFor(confirmQuit, func(prompt closePrompt, panel ui.Element) {
+				panel.Style(s.Width(420), s.Gap(8))
+				ui.Text(locales.CloseMainWindow)
+				ui.Show(func() bool { return sessionCount() > 0 }, func() {
+					ui.Text(func() string { return locales.ConfirmQuitSessions(sessionCount()) })
+				})
+				ui.Show(func() bool { return transfer.Get() != nil }, func() { ui.Text(locales.QuitStopsTransfer) })
 				ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-					ui.Button(locales.Cancel()).OnClick(func() { confirmQuit.Set(false) })
-					ui.PrimaryButton(locales.DisconnectAndQuit()).OnClick(func() { quitting = true; cancelDial(); main.Close() })
+					if prompt == chooseHideOrQuit {
+						ui.Button(locales.MinimizeToTray).OnClick(func() {
+							confirmQuit.Set(noClosePrompt)
+							main.Hide()
+						})
+					}
+					ui.Button(locales.Cancel).OnClick(func() { confirmQuit.Set(noClosePrompt) })
+					ui.PrimaryButton(func() string {
+						if hasConnections() {
+							return locales.DisconnectAndQuit()
+						}
+						return locales.QuitApp()
+					}).OnClick(quit)
 				})
 			})
 			ui.Dialog(settingsOpen, func(panel ui.Element) {
