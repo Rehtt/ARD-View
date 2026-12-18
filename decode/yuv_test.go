@@ -79,7 +79,7 @@ func testDecodeYUV(t *testing.T, hw bool) {
 	loadOrSkip(t)
 	for _, name := range []string{"tv", "pc"} {
 		t.Run(name, func(t *testing.T) {
-			d, err := newH264(hw)
+			d, err := newVideo("h264", hw)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,4 +1,4 @@
-// h264png 用 FFmpeg 共享库离线解码 Annex B 文件，把指定帧写成 PNG。
+// h264png 用 FFmpeg 共享库离线解码 H.264 或 HEVC 的 Annex B 文件，把指定帧写成 PNG。
 // 只打印尺寸、帧数、耗时、差异统计和格式信息，不打印像素内容。
 package main
 
@@ -19,29 +19,34 @@ func main() {
 	frameN := flag.Int("frame", 1, "写出第 N 帧（从 1 起）")
 	last := flag.Bool("last", false, "写出最后一帧")
 	compare := flag.String("compare", "", "与同尺寸的 RGBA 原始文件比较")
+	codec := flag.String("codec", "h264", "编码：h264 或 hevc")
 	flag.Parse()
-	if *in == "" || *out == "" {
+	if *in == "" || *out == "" || (*codec != "h264" && *codec != "hevc") {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*in, *out, *frameN, *last, *compare); err != nil {
+	if err := run(*in, *out, *codec, *frameN, *last, *compare); err != nil {
 		fmt.Fprintln(os.Stderr, "错误：", err)
 		os.Exit(1)
 	}
 }
 
-func run(in, out string, frameN int, useLast bool, compare string) error {
+func run(in, out, codec string, frameN int, useLast bool, compare string) error {
 	data, err := os.ReadFile(in)
 	if err != nil {
 		return err
 	}
-	d, err := decode.NewH264()
+	newDec, split := decode.NewH264, decode.SplitAccessUnits
+	if codec == "hevc" {
+		newDec, split = decode.NewHEVC, decode.SplitHEVCAccessUnits
+	}
+	d, err := newDec()
 	if err != nil {
 		return err
 	}
 	defer d.Close()
 
-	units := decode.SplitAccessUnits(data)
+	units := split(data)
 	frames := 0
 	var elapsed time.Duration
 	var pick, lastImg *decodedImage

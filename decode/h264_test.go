@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-//go:embed testdata/*.h264 testdata/*.rgba.gz
+//go:embed testdata/*.h264 testdata/*.h265 testdata/*.rgba.gz
 var testdata embed.FS
 
 func readFile(t *testing.T, name string) []byte {
@@ -98,12 +98,12 @@ func testDecodeRanges(t *testing.T, hw bool) {
 }
 
 func TestCloseAndGarbage(t *testing.T) {
-	for name, newDec := range map[string]func() (*H264, error){"软解": NewH264, "硬解": NewH264HW} {
+	for name, newDec := range map[string]func() (*Video, error){"软解": NewH264, "硬解": NewH264HW} {
 		t.Run(name, func(t *testing.T) { testCloseAndGarbage(t, newDec) })
 	}
 }
 
-func testCloseAndGarbage(t *testing.T, newDec func() (*H264, error)) {
+func testCloseAndGarbage(t *testing.T, newDec func() (*Video, error)) {
 	loadOrSkip(t)
 	d, err := newDec()
 	if err != nil {

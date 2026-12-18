@@ -1,11 +1,13 @@
-// Package decode 用 FFmpeg 共享库把 H.264 访问单元解成 YUV 或 RGBA 图像。
+// Package decode 用 FFmpeg 共享库把 H.264 和 HEVC 访问单元解成 YUV 或 RGBA 图像。
 //
 // FFmpeg 为 LGPL v3+ 许可，本包以动态链接方式（运行时经 mygo ffi 加载）使用它，
 // DLL 不随仓库分发。需要 avutil-60、swresample-6、swscale-9、avcodec-62，
 // 放在可执行文件所在目录。DLL 来自 make ffmpeg 的自编译构建（build/ffmpeg-dist/），
 // 也兼容 BtbN 的 FFmpeg n8.1 lgpl-shared 构建。
 //
-// NewH264HW 优先用 D3D11VA 硬解，GPU 帧拷回内存；硬解不可用时自动回落软解。
+// NewH264HW、NewHEVCHW 优先用 D3D11VA 硬解，GPU 帧拷回内存；硬解不可用时自动回落软解。
+// HEVC 4:4:4（Range Extensions）在多数 GPU 上没有硬解，FFmpeg 会悄悄回落软解，
+// 此时 Info().HW 为 false，输出 yuv444p 经 swscale 转成 RGBA。
 package decode
 
 import (
@@ -153,8 +155,8 @@ type FrameInfo struct {
 	HW         bool   // 最近一帧是否硬解（PixFmt 为拷回内存后的格式，如 nv12）
 }
 
-// H264 是一个 H.264 解码器。不是并发安全的。
-type H264 struct {
+// Video 是一个 H.264 或 HEVC 解码器，两种编码共用同一套硬解、拷回和转换逻辑。不是并发安全的。
+type Video struct {
 	ctx   unsafe.Pointer
 	pkt   unsafe.Pointer
 	frame unsafe.Pointer
@@ -167,24 +169,30 @@ type H264 struct {
 	hwErr   string
 }
 
-// NewH264 创建纯软解的解码器。
-func NewH264() (*H264, error) { return newH264(false) }
+// NewH264 创建纯软解的 H.264 解码器。
+func NewH264() (*Video, error) { return newVideo("h264", false) }
 
 // NewH264HW 尝试创建 D3D11VA 设备并启用硬解；设备创建失败时返回软解的解码器，err 为 nil。
-func NewH264HW() (*H264, error) { return newH264(true) }
+func NewH264HW() (*Video, error) { return newVideo("h264", true) }
+
+// NewHEVC 创建纯软解的 HEVC 解码器。
+func NewHEVC() (*Video, error) { return newVideo("hevc", false) }
+
+// NewHEVCHW 与 NewH264HW 相同，但解 HEVC。4:4:4 流 D3D11VA 通常不支持，会回落软解。
+func NewHEVCHW() (*Video, error) { return newVideo("hevc", true) }
 
 // HWError 返回硬解设备创建失败的原因；成功或未请求硬解时为空。
-func (d *H264) HWError() string { return d.hwErr }
+func (d *Video) HWError() string { return d.hwErr }
 
-func newH264(hw bool) (*H264, error) {
+func newVideo(name string, hw bool) (*Video, error) {
 	if err := Load(); err != nil {
 		return nil, err
 	}
-	codec := avcodecFns.FindDecoderByName("h264")
+	codec := avcodecFns.FindDecoderByName(name)
 	if codec == nil {
-		return nil, errors.New("FFmpeg 中没有 h264 解码器")
+		return nil, fmt.Errorf("FFmpeg 中没有 %s 解码器", name)
 	}
-	d := &H264{}
+	d := &Video{}
 	d.ctx = avcodecFns.AllocContext3(codec)
 	d.pkt = avcodecFns.PacketAlloc()
 	d.frame = avutilFns.FrameAlloc()
@@ -205,7 +213,7 @@ func newH264(hw bool) (*H264, error) {
 		d.enableHW()
 	}
 	if r := avcodecFns.Open2(d.ctx, codec, nil); r < 0 {
-		err := fmt.Errorf("打开 h264 解码器失败：%s", errText(r))
+		err := fmt.Errorf("打开 %s 解码器失败：%s", name, errText(r))
 		d.Close()
 		return nil, err
 	}
@@ -214,7 +222,7 @@ func newH264(hw bool) (*H264, error) {
 
 // enableHW 创建 D3D11VA 设备并交给解码器；失败只记原因，继续软解。
 // avcodec_default_get_format 在 hw_device_ctx 已设置时自己选硬件格式，不支持时回落软件格式。
-func (d *H264) enableHW() {
+func (d *Video) enableHW() {
 	typ := avutilFns.HWFindType("d3d11va")
 	if typ < 0 {
 		d.hwErr = "FFmpeg 不支持 d3d11va"
@@ -237,18 +245,18 @@ func (d *H264) enableHW() {
 }
 
 // Info 返回最近一次解出的帧的像素格式、范围和色彩空间。
-func (d *H264) Info() FrameInfo { return d.info }
+func (d *Video) Info() FrameInfo { return d.info }
 
 // Decode 送入一个完整访问单元（Annex B，带起始码），返回解出的图像；解码器暂时没输出时返回 nil, nil。
 // 返回的图像归调用方所有。
-func (d *H264) Decode(annexB []byte) (*image.RGBA, error) {
+func (d *Video) Decode(annexB []byte) (*image.RGBA, error) {
 	out, err := d.DecodeYUV(annexB, nil)
 	return out.RGBA, err
 }
 
 // DecodeYUV 优先将 NV12/I420 复制到 dst，其余情况返回 RGBA。dst 为 nil 时只返回 RGBA。
 // 调用方不得传入仍在显示或等待显示的 dst。
-func (d *H264) DecodeYUV(annexB []byte, dst *YUVFrame) (VideoFrame, error) {
+func (d *Video) DecodeYUV(annexB []byte, dst *YUVFrame) (VideoFrame, error) {
 	var out VideoFrame
 	if d.ctx == nil {
 		return out, errors.New("解码器已关闭")
@@ -283,7 +291,7 @@ func (d *H264) DecodeYUV(annexB []byte, dst *YUVFrame) (VideoFrame, error) {
 }
 
 // drain 取走解码器当前所有输出，返回最后一张图；out 是之前已取到的图。
-func (d *H264) drain(out VideoFrame, dst *YUVFrame) (VideoFrame, error) {
+func (d *Video) drain(out VideoFrame, dst *YUVFrame) (VideoFrame, error) {
 	for {
 		r := avcodecFns.ReceiveFrame(d.ctx, d.frame)
 		if r == errEAGAIN || r == errEOF {
@@ -300,7 +308,7 @@ func (d *H264) drain(out VideoFrame, dst *YUVFrame) (VideoFrame, error) {
 	}
 }
 
-func (d *H264) convert(dst *YUVFrame) (VideoFrame, error) {
+func (d *Video) convert(dst *YUVFrame) (VideoFrame, error) {
 	frame := d.frame
 	hw := false
 	if d.hwDev != nil && d.hwFmt > 0 && *(*int32)(unsafe.Add(frame, offFrameFormat)) == d.hwFmt {
@@ -386,7 +394,7 @@ func planeBytes(frame unsafe.Pointer, plane int, data unsafe.Pointer) []byte {
 	return unsafe.Slice((*byte)(data), size-offset)
 }
 
-func (d *H264) convertRGBA(w, h int, format int32, src [4]unsafe.Pointer, srcStride [4]int32) (*image.RGBA, error) {
+func (d *Video) convertRGBA(w, h int, format int32, src [4]unsafe.Pointer, srcStride [4]int32) (*image.RGBA, error) {
 	name := d.info.PixFmt
 	rgba := avutilFns.GetPixFmt("rgba")
 	if rgba < 0 {
@@ -429,7 +437,7 @@ func (d *H264) convertRGBA(w, h int, format int32, src [4]unsafe.Pointer, srcStr
 }
 
 // Close 释放所有 FFmpeg 资源，可重复调用。
-func (d *H264) Close() {
+func (d *Video) Close() {
 	if d.sws != nil {
 		swscaleFns.FreeContext(d.sws)
 		d.sws = nil
