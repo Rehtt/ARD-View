@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -179,8 +180,9 @@ func TestH264DumpWritesAnnexB(t *testing.T) {
 	var offerAt atomic.Int64
 	var want []byte
 	var doneCalls int
-	d := &h264Dump{w: &file, out: &out, depack: hpmedia.NewH264Depacketizer(), limit: 2,
-		offerAt: &offerAt, wantKey: new(atomic.Bool), done: func() { doneCalls++ }}
+	d := newVideoDump(hpmedia.H264)
+	d.w, d.out, d.limit = &file, &out, 2
+	d.offerAt, d.wantKey, d.done = &offerAt, new(atomic.Bool), func() { doneCalls++ }
 	hdr := func(seq uint16, ts uint32) hpmedia.RTPHeader {
 		return hpmedia.RTPHeader{PayloadType: 123, Marker: true, Sequence: seq, Timestamp: ts, SSRC: 1}
 	}
@@ -203,12 +205,47 @@ func TestH264DumpWritesAnnexB(t *testing.T) {
 	}
 }
 
+// HEVC 的 dump：FU 拼回完整 NAL，首帧从 SPS 读出尺寸和 codec 字符串。
+func TestHEVCDumpWritesAnnexB(t *testing.T) {
+	sps, err := hex.DecodeString("4201010408000003009e0800000300001e90041062cb255c995e02dc08080410000003001000000300a080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idr := []byte{0x26, 0x01, 0xaf, 0x08, 0x40, 0x00, 0x7c, 0x31}
+	var file, out strings.Builder
+	var offerAt atomic.Int64
+	var doneCalls int
+	d := newVideoDump(hpmedia.HEVC)
+	d.w, d.out, d.limit = &file, &out, 1
+	d.offerAt, d.wantKey, d.done = &offerAt, new(atomic.Bool), func() { doneCalls++ }
+	hdr := func(seq uint16, marker bool) hpmedia.RTPHeader {
+		return hpmedia.RTPHeader{PayloadType: 100, Marker: marker, Sequence: seq, Timestamp: 5, SSRC: 1}
+	}
+	d.packet(hdr(1, false), sps)
+	// IDR 拆成两个 FU：起始片（S）和结束片（E），类型 19。
+	d.packet(hdr(2, false), append([]byte{0x62, 0x01, 0x80 | 19}, idr[2:5]...))
+	d.packet(hdr(3, true), append([]byte{0x62, 0x01, 0x40 | 19}, idr[5:]...))
+	want := hpmedia.AnnexB(hpmedia.AccessUnit{sps, idr})
+	if file.String() != string(want) || d.frames != 1 || doneCalls != 1 {
+		t.Fatalf("写出不符：%x frames=%d done=%d", file.String(), d.frames, doneCalls)
+	}
+	if !strings.Contains(out.String(), "64×48") || !strings.Contains(out.String(), "hev1.4.10.L30.9E.8") {
+		t.Fatalf("首帧提示不符：%q", out.String())
+	}
+}
+
 func TestCheckDump(t *testing.T) {
 	if checkDump(true, "", "hevc", 60) != nil {
 		t.Error("没开 -hp-dump 不应报错")
 	}
-	if checkDump(true, "a.h264", "hevc", 60) == nil {
-		t.Error("hevc 应报错")
+	if checkDump(true, "a.h265", "hevc", 60) != nil {
+		t.Error("hevc 合法")
+	}
+	if checkDump(true, "a.bin", "vp9", 60) == nil {
+		t.Error("未知编码应报错")
+	}
+	if checkDump(false, "a.h265", "hevc", 60) == nil {
+		t.Error("hevc 缺 -hp 应报错")
 	}
 	if checkDump(false, "a.h264", "h264", 60) == nil {
 		t.Error("缺 -hp 应报错")
@@ -218,12 +255,5 @@ func TestCheckDump(t *testing.T) {
 	}
 	if checkDump(true, "a.h264", "h264", 60) != nil {
 		t.Error("合法组合不应报错")
-	}
-}
-
-func TestRunHPDumpRejectsHEVC(t *testing.T) {
-	err := runHP(hpIO{}, hpOptions{codec: hpmedia.HEVC, wait: time.Second, dumpPath: t.TempDir() + "/x.h264", dumpMax: 1}, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "h264") {
-		t.Fatalf("期望报错：%v", err)
 	}
 }

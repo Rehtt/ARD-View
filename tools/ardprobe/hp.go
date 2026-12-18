@@ -213,7 +213,7 @@ type hpOptions struct {
 	wait     time.Duration
 	remoteIP netip.Addr
 	passRTP  uint64 // 视频 RTP 认证成功多少个就提前结束；开了 dumpPath 时不用
-	dumpPath string // 非空时把 H.264 码流写成 Annex B 文件（只支持 h264）
+	dumpPath string // 非空时把视频码流（H.264 或 HEVC）写成 Annex B 文件
 	dumpMax  int    // 写满多少帧提前结束
 	// 非空时把音频 RTP 的解密负载写入文件（u16 大端长度 + 负载），并打印格式统计；含系统声音。
 	audioDumpPath string
@@ -265,7 +265,7 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.wait)
 	defer cancel()
 	var offerAt atomic.Int64
-	var dump *h264Dump
+	var dump *videoDump
 	var adump *audioDump
 	// 所有开着的 dump 都满了才结束；只开音频时视频不再用 passRTP 提前结束。
 	var pending atomic.Int32
@@ -275,9 +275,6 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 		}
 	}
 	if opts.dumpPath != "" {
-		if opts.codec != hpmedia.H264 {
-			return errors.New("-hp-dump 只支持 h264")
-		}
 		f, createErr := os.Create(opts.dumpPath)
 		if createErr != nil {
 			return fmt.Errorf("创建 %s：%w", opts.dumpPath, createErr)
@@ -287,8 +284,9 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 				err = fmt.Errorf("关闭 %s：%w", opts.dumpPath, cerr)
 			}
 		}()
-		dump = &h264Dump{w: f, out: out, depack: hpmedia.NewH264Depacketizer(), limit: opts.dumpMax,
-			offerAt: &offerAt, wantKey: new(atomic.Bool), done: finish}
+		dump = newVideoDump(opts.codec)
+		dump.w, dump.out, dump.limit = f, out, opts.dumpMax
+		dump.offerAt, dump.wantKey, dump.done = &offerAt, new(atomic.Bool), finish
 		pending.Add(1)
 	}
 	if opts.audioDumpPath != "" {
@@ -405,7 +403,7 @@ func runHP(io_ hpIO, opts hpOptions, out io.Writer) (err error) {
 			video.firstPT, uint32(video.firstSSRC.Load()), video.firstElapsed.Round(time.Millisecond))
 	}
 	if dump != nil {
-		_, _ = fmt.Fprintf(out, "H.264：完整帧 %d，丢包 %d，写入 %d 字节 到 %s\n", dump.frames, dump.lost, dump.written, opts.dumpPath)
+		_, _ = fmt.Fprintf(out, "%s：完整帧 %d，丢包 %d，写入 %d 字节 到 %s\n", dump.name, dump.frames, dump.lost, dump.written, opts.dumpPath)
 		if dump.writeErr != nil {
 			return fmt.Errorf("写 %s：%w", opts.dumpPath, dump.writeErr)
 		}

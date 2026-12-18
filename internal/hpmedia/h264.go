@@ -1,6 +1,6 @@
 // 本文件的 H.264 拆包、描述单元（NAL 18）解析和 SPS 读写移植自 zDesk
 // （https://github.com/andrewtheguy/zdesk）的 vnc_apple_media.rs，MIT 许可，
-// 见同目录 LICENSE-zdesk。只移植单 tile 的 H.264，不含 HEVC、条带和 refresh。
+// 见同目录 LICENSE-zdesk。只移植单 tile 的 H.264，不含条带和 refresh；HEVC 见 hevc.go。
 
 package hpmedia
 

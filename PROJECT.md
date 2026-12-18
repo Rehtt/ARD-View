@@ -312,6 +312,10 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
     - 结果：四个 DLL 共 7.5 MB（avcodec 4.2 MB），只依赖系统 DLL 和彼此；`decode.test.exe` 的 H.264 和 AAC 测试在新 DLL 上通过。高性能会话默认用 D3D11VA 硬解（`decode.NewH264HW`）；设备创建失败或驱动不支持时回落软解，诊断行显示“解码 d3d11va/nv12”或“解码 软件/…”。Windows 上硬解与软解的参考图差异相同（最大差 1）。真机诊断行显示“解码 d3d11va/nv12”（已通过）。UHD 630 上 4:2:0 能硬解，4:4:4 仍走软解。
     - 高性能画面：D3D11VA 帧读回后保持 NV12，软解的 yuv420p/yuvj420p 保持 I420。解码器将平面复制到三块轮换的 Go 缓冲之一，主线程用 `Bitmap.UpdateYUV` 显示，GPU 采样时转色。其它格式或无效平面布局仍用 swscale 转 RGBA。这省去了支持格式的 CPU 色彩转换，不是 GPU 纹理零拷贝。
     - 音频（真机通过，声音正常）：RTP 负载是裸 AAC-ELD 访问单元（无 AU-header，zDesk 实测），ASC `F8 E6 50 00`（48 kHz 立体声 480 采样/帧，无 SBR）。BtbN 构建的原生 aac 解码器能按此 ASC 打开。播放用 winmm waveOut（8×20 ms 块，预缓冲 60 ms，超过 200 ms 丢最旧的追帧，欠载不补静音）。音画同步不做。离线工具：`ardprobe -hp-audio-dump` 抓包、`aacstat` 统计解码结果。
+  - **HEVC（2026-12-18 开始）。** 请求 tilesPerFrame=1：offer 同时给 H.264 和 HEVC，Mac 回 HEVC 4:4:4，一路 SSRC，每幅图是整个显示器，不用拼条（zDesk 的 `Choices::whole`）。用户选定在设备配置里加编码下拉（H.264 / HEVC），按设备保存。
+    - 第 1 步（待真机验证）：`hpmedia.HEVCDepacketizer`（RFC 7798 单 NAL、AP、FU，无 DON；丢包后丢到 IRAP 或参数集并发 PLI，不做 refresh）和 `HEVCSize`；`ardprobe -hp -hp-codec hevc -hp-dump` 写 Annex B 文件，用 FFmpeg 命令行验证。
+    - 第 2 步：`decode` 的 HEVC 解码，先试 D3D11VA，4:4:4 在 UHD 630 上会回落软解，`yuv444p` 转 RGBA。
+    - 第 3 步：接进 `hpstream` 和设备配置。
 
 ## 5. 风险
 

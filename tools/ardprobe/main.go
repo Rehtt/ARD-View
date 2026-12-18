@@ -58,7 +58,7 @@ func run() (err error) {
 	hp := flag.Bool("hp", false, "协商高性能模式并探测 UDP+SRTP 视频包是否通过认证（需要 -user，与 -snapshot 互斥）")
 	hpCodec := flag.String("hp-codec", "h264", "-hp 的视频编码：hevc 或 h264")
 	hpWait := flag.Duration("hp-wait", 20*time.Second, "-hp 的总时长上限")
-	hpDump := flag.String("hp-dump", "", "把 H.264 视频码流写成 Annex B 文件（需要 -hp，只支持 -hp-codec h264）")
+	hpDump := flag.String("hp-dump", "", "把 -hp-codec 指定的视频码流（H.264 或 HEVC）写成 Annex B 文件（需要 -hp）")
 	hpFrames := flag.Int("hp-frames", 60, "-hp-dump 写满多少帧就结束")
 	hpAudioDump := flag.String("hp-audio-dump", "", "把音频 RTP 解密负载按 u16 大端长度+负载写入文件并打印格式统计（需要 -hp）。含 Mac 的系统声音，建议放在 build/ 下，不要提交")
 	hpAudioUnits := flag.Int("hp-audio-units", 500, "-hp-audio-dump 收满多少个单元就结束（约 100 个/秒）")
