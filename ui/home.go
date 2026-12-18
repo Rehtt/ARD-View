@@ -1086,6 +1086,12 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}
 			saver.put(profiles.Data{Version: 1, Profiles: slices.Clone(list.Peek()), Settings: settings})
 		}
+		setCloseAction := func(action string) {
+			if settings.CloseAction != action {
+				settings.CloseAction = action
+				persist()
+			}
+		}
 		// 机密操作量小，各起一个 goroutine；错误忽略，密码不进任何错误信息。
 		setSecret := func(id, pw string) { go func() { _ = store.SetPassword(id, pw) }() }
 		delSecret := func(id string) { go func() { _ = store.DeletePassword(id) }() }
@@ -1208,9 +1214,12 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 		}
 		hasConnections := func() bool { return sessionCount() > 0 || transfer.Get() != nil }
 		quitting := false
-		quit := func() {
+		prepareQuit := func() {
 			quitting = true
 			cancelDial()
+		}
+		quit := func() {
+			prepareQuit()
 			main.Close()
 		}
 		var tray systemTray
@@ -1224,6 +1233,17 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 					return
 				}
 				if tray != nil {
+					switch settings.CloseAction {
+					case profiles.CloseActionTray:
+						ev.PreventDefault()
+						main.Hide()
+						return
+					case profiles.CloseActionQuit:
+						if !hasConnections() {
+							prepareQuit()
+							return
+						}
+					}
 					ev.PreventDefault()
 					confirmQuit.Set(chooseHideOrQuit)
 				} else if hasConnections() {
@@ -1801,9 +1821,16 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 					ui.Text(func() string { return locales.ConfirmQuitSessions(sessionCount()) })
 				})
 				ui.Show(func() bool { return transfer.Get() != nil }, func() { ui.Text(locales.QuitStopsTransfer) })
+				remember := ui.NewSignal(false)
+				if prompt == chooseHideOrQuit {
+					ui.Checkbox(remember, locales.RememberChoice())
+				}
 				ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 					if prompt == chooseHideOrQuit {
 						ui.Button(locales.MinimizeToTray).OnClick(func() {
+							if remember.Peek() {
+								setCloseAction(profiles.CloseActionTray)
+							}
 							confirmQuit.Set(noClosePrompt)
 							main.Hide()
 						})
@@ -1814,11 +1841,16 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 							return locales.DisconnectAndQuit()
 						}
 						return locales.QuitApp()
-					}).OnClick(quit)
+					}).OnClick(func() {
+						if remember.Peek() {
+							setCloseAction(profiles.CloseActionQuit)
+						}
+						quit()
+					})
 				})
 			})
 			ui.Dialog(settingsOpen, func(panel ui.Element) {
-				settingsDialog(panel, func() { settingsOpen.Set(false) })
+				settingsDialog(panel, settings.CloseAction, setCloseAction, func() { settingsOpen.Set(false) })
 			})
 			ui.DialogFor(deleting, func(id string, panel ui.Element) {
 				p, _ := find(id)

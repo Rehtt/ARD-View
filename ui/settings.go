@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/ui/locales"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
@@ -21,8 +22,8 @@ const repoURL = "https://github.com/Rehtt/ard-view"
 // settingsLanguages 是语言选项，按自称显示；"" 表示跟随系统。
 var settingsLanguages = []string{"en", "zh-Hans", "zh-Hant"}
 
-// settingsDialog 构建设置对话框的内容：语言选择、版本和关闭按钮。
-func settingsDialog(panel ui.Element, onClose func()) {
+// settingsDialog 构建设置对话框的内容：语言、主界面关闭行为、版本和关闭按钮。
+func settingsDialog(panel ui.Element, closeAction string, onCloseActionChange func(string), onClose func()) {
 	panel.Label(locales.Settings()).Style(s.Width(340), s.Gap(8))
 	ui.Text(locales.Settings).Style(s.FontWeight(s.Bold))
 	ui.Text(locales.SettingsLanguage)
@@ -42,6 +43,14 @@ func settingsDialog(panel ui.Element, onClose func()) {
 			ui.Radio(sel, tag, i18n.Autonym(tag))
 		}
 	}).Label(locales.SettingsLanguage())
+	ui.Text(locales.SettingsCloseAction)
+	closeChoice := ui.NewSignal(closeAction)
+	ui.Watch(closeChoice.Get, func(action, _ string) { onCloseActionChange(action) })
+	ui.RadioGroup(func() {
+		ui.Radio(closeChoice, profiles.CloseActionAsk, locales.CloseActionAsk())
+		ui.Radio(closeChoice, profiles.CloseActionTray, locales.MinimizeToTray())
+		ui.Radio(closeChoice, profiles.CloseActionQuit, locales.QuitApp())
+	}).Label(locales.SettingsCloseAction())
 	ui.Text(func() string {
 		if v := appVersion(); v != "" {
 			return locales.SettingsVersion(v)

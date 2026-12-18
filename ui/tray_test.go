@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/ui/locales"
 	"github.com/egoist/mygo"
@@ -21,6 +22,122 @@ func hideHome(t *testing.T, tt *appTester) {
 	}
 	if !tt.hidden || tt.closed || tt.tray.destroyed {
 		t.Fatal("隐藏主窗口应保留托盘和应用")
+	}
+}
+
+func TestRememberTrayCloseAction(t *testing.T) {
+	stubSettings(t, "", "")
+	st := newFakeStore()
+	tt, _, _ := setupWith(t, st)
+	defer tt.Close()
+	tt.requestClose()
+	tt.Frame()
+	if err := tt.home.Click(locales.RememberChoice()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.home.Click(locales.MinimizeToTray()); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.hidden || tt.closed {
+		t.Fatal("记住最小化后应隐藏主窗口")
+	}
+	untilSaved(t, tt, st, "保存最小化偏好", func(d profiles.Data) bool {
+		return d.Settings.CloseAction == profiles.CloseActionTray
+	})
+
+	chooseTrayItem(tt.tray.menu.Items()[0])
+	tt.requestClose()
+	tt.Frame()
+	if !tt.hidden || tt.closed || tt.home.HasText(locales.CloseMainWindow()) {
+		t.Fatal("再次关闭应直接隐藏主窗口，不弹出确认框")
+	}
+
+	chooseTrayItem(tt.tray.menu.Items()[0])
+	for _, label := range []string{locales.Settings(), locales.CloseActionAsk(), locales.Close()} {
+		if err := tt.home.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untilSaved(t, tt, st, "保存每次询问偏好", func(d profiles.Data) bool {
+		return d.Settings.CloseAction == profiles.CloseActionAsk
+	})
+	tt.requestClose()
+	tt.Frame()
+	if tt.hidden || tt.closed || !tt.home.HasText(locales.CloseMainWindow()) {
+		t.Fatal("改回每次询问后，关闭时应再次弹出确认框")
+	}
+}
+
+func TestCloseActionCancelResetsRememberChoice(t *testing.T) {
+	st := newFakeStore()
+	tt, _, _ := setupWith(t, st)
+	defer tt.Close()
+	tt.requestClose()
+	tt.Frame()
+	if err := tt.home.Click(locales.RememberChoice()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.home.Click(locales.Cancel()); err != nil {
+		t.Fatal(err)
+	}
+	if tt.hidden || tt.closed || tt.home.HasText(locales.CloseMainWindow()) {
+		t.Fatal("取消只应关闭确认框")
+	}
+
+	hideHome(t, tt)
+	chooseTrayItem(tt.tray.menu.Items()[0])
+	tt.requestClose()
+	tt.Frame()
+	if tt.hidden || tt.closed || !tt.home.HasText(locales.CloseMainWindow()) {
+		t.Fatal("重新打开时应取消勾选，不勾选只应最小化这一次")
+	}
+	tt.Close()
+	if st.saveCount() != 0 {
+		t.Fatal("取消和未勾选时都不应保存")
+	}
+}
+
+func TestRememberQuitCloseAction(t *testing.T) {
+	st := newFakeStore()
+	tt, _, _ := setupWith(t, st)
+	defer tt.Close()
+	tt.requestClose()
+	tt.Frame()
+	if err := tt.home.Click(locales.RememberChoice()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.home.Click(locales.QuitApp()); err != nil {
+		t.Fatal(err)
+	}
+	saved, ok := st.last()
+	if !tt.closed || !tt.tray.destroyed || !ok || saved.Settings.CloseAction != profiles.CloseActionQuit {
+		t.Fatal("记住退出后应保存偏好、关闭主窗口并移除托盘")
+	}
+
+	st.data.Settings = saved.Settings
+	idle, _, _ := setupWith(t, st)
+	defer idle.Close()
+	idle.requestClose()
+	if !idle.closed || !idle.tray.destroyed {
+		t.Fatal("记住退出后，无连接时应直接退出并移除托盘")
+	}
+
+	activeStore := newFakeStore(devProfile())
+	activeStore.data.Settings = saved.Settings
+	active, dialed, reply := setupWith(t, activeStore)
+	defer active.Close()
+	remote, _ := connectCard(t, active, dialed, reply, devProfile().Title())
+	chooseTrayItem(active.tray.menu.Items()[0])
+	active.requestClose()
+	active.Frame()
+	if active.closed || remote.closes.Load() != 0 || !active.home.HasText(locales.ConfirmQuitSessions(1)) {
+		t.Fatal("记住退出后，有会话时仍应确认断开")
+	}
+	if err := active.home.Click(locales.DisconnectAndQuit()); err != nil {
+		t.Fatal(err)
+	}
+	if !active.closed || !active.tray.destroyed || remote.closes.Load() != 1 {
+		t.Fatal("确认后应清理会话和托盘")
 	}
 }
 
@@ -102,7 +219,7 @@ func TestTrayQuickConnectAndQuit(t *testing.T) {
 	}
 	chooseTrayItem(tt.tray.menu.Items()[2])
 	tt.Frame()
-	if tt.hidden || tt.Tester != tt.home || !tt.HasText(locales.ConfirmQuitSessions(1)) || tt.HasText(locales.MinimizeToTray()) {
+	if tt.hidden || tt.Tester != tt.home || !tt.HasText(locales.ConfirmQuitSessions(1)) || tt.HasText(locales.MinimizeToTray()) || tt.HasText(locales.RememberChoice()) {
 		t.Fatal("托盘退出应恢复主界面并确认断开")
 	}
 	if err := tt.Click(locales.Cancel()); err != nil {
@@ -185,7 +302,9 @@ func TestTrayIdleQuitAndCreationFailure(t *testing.T) {
 func TestTrayKeepsHomeUploadRunning(t *testing.T) {
 	path := writeTestFile(t, t.TempDir(), "notes.txt", "hello")
 	stubOpenDialog(t, []string{path}, nil)
-	tt, dialed, reply := setup(t)
+	st := newFakeStore(devProfile())
+	st.data.Settings.CloseAction = profiles.CloseActionQuit
+	tt, dialed, reply := setupWith(t, st)
 	defer tt.Close()
 	r := newFakeRemote()
 	reply <- func() (Remote, error) { return r, nil }
@@ -194,6 +313,11 @@ func TestTrayKeepsHomeUploadRunning(t *testing.T) {
 	checkHomeTransfer(t, tt, devProfile().Title())
 	clickHomeTransferControl(t, tt, locales.UploadFiles())
 	waitFileCopyCalls(t, tt, r, 5)
+	tt.requestClose()
+	tt.Frame()
+	if tt.closed || !tt.home.HasText(locales.QuitStopsTransfer()) {
+		t.Fatal("记住退出后，上传仍在进行时应提示传输会中断")
+	}
 	hideHome(t, tt)
 	sendUpdate(tt, r, session.Update{FileCopy: []session.FileCopyMessage{fileCopyStatusResponse(0, "notes.txt")}})
 	until(t, tt, "后台上传完成", func() bool { return tt.home.HasText(locales.SaveLocation("/Users/alice/Downloads/notes.txt")) })

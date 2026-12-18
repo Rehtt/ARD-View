@@ -40,6 +40,12 @@ type Profile struct {
 	LastUsed     time.Time `json:"lastUsed,omitzero"`
 }
 
+const (
+	CloseActionAsk  = ""
+	CloseActionTray = "tray"
+	CloseActionQuit = "quit"
+)
+
 // Settings 是全局偏好。
 type Settings struct {
 	ShowFPS       bool `json:"showFps"`
@@ -54,7 +60,8 @@ type Settings struct {
 	ClipboardToMac   bool `json:"clipboardToMac"`
 	ClipboardFromMac bool `json:"clipboardFromMac"`
 	// CtrlAsCommand 为 true 表示键位预设"Ctrl→⌘"，false 表示"Mac 键位"。
-	CtrlAsCommand bool `json:"ctrlAsCommand"`
+	CtrlAsCommand bool   `json:"ctrlAsCommand"`
+	CloseAction   string `json:"closeAction,omitempty"`
 }
 
 // DefaultSettings 返回默认偏好：五项统计都显示，剪贴板两个方向都同步，

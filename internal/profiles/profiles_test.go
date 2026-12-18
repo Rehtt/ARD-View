@@ -248,7 +248,7 @@ func TestOldSettingsGetDurationMemoryDefault(t *testing.T) {
 
 func TestNewSettingsFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "p.json")
-	// 旧配置缺新字段：剪贴板两项默认 true，CtrlAsCommand 为 false。
+	// 旧配置缺新字段：剪贴板两项默认 true，CtrlAsCommand 为 false，关闭时每次询问。
 	if err := os.WriteFile(path, []byte(`{"version":1,"profiles":[],"settings":{"showFps":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -256,13 +256,14 @@ func TestNewSettingsFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !d.Settings.ClipboardToMac || !d.Settings.ClipboardFromMac || d.Settings.CtrlAsCommand {
+	if !d.Settings.ClipboardToMac || !d.Settings.ClipboardFromMac || d.Settings.CtrlAsCommand || d.Settings.CloseAction != CloseActionAsk {
 		t.Fatalf("旧配置默认值错误：%+v", d.Settings)
 	}
 	// 新字段往返。
 	d.Settings.ClipboardToMac = false
 	d.Settings.ClipboardFromMac = false
 	d.Settings.CtrlAsCommand = true
+	d.Settings.CloseAction = CloseActionTray
 	if err := Save(path, d); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +271,7 @@ func TestNewSettingsFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d2.Settings.ClipboardToMac || d2.Settings.ClipboardFromMac || !d2.Settings.CtrlAsCommand {
+	if d2.Settings.ClipboardToMac || d2.Settings.ClipboardFromMac || !d2.Settings.CtrlAsCommand || d2.Settings.CloseAction != CloseActionTray {
 		t.Fatalf("往返后 %+v", d2.Settings)
 	}
 }

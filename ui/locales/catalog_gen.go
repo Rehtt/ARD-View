@@ -96,6 +96,18 @@ func (msgs Messages) CloseMainWindow() string {
 	return Catalog.Format(msgs.locale, "closeMainWindow", nil)
 }
 
+// RememberChoice says "Remember my choice"
+// in the language the app shows.
+func RememberChoice() string {
+	return i18n.Say(func(l string) string { return In(l).RememberChoice() })
+}
+
+// RememberChoice says "Remember my choice"
+// in the language of msgs.
+func (msgs Messages) RememberChoice() string {
+	return Catalog.Format(msgs.locale, "rememberChoice", nil)
+}
+
 // QuitStopsTransfer says "Quitting will close the file transfer connection and stop any transfers in progress."
 // in the language the app shows.
 func QuitStopsTransfer() string {
@@ -154,6 +166,30 @@ func SettingsLanguage() string {
 // Label of the language choice in settings.
 func (msgs Messages) SettingsLanguage() string {
 	return Catalog.Format(msgs.locale, "settingsLanguage", nil)
+}
+
+// SettingsCloseAction says "When closing the main window"
+// in the language the app shows.
+func SettingsCloseAction() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCloseAction() })
+}
+
+// SettingsCloseAction says "When closing the main window"
+// in the language of msgs.
+func (msgs Messages) SettingsCloseAction() string {
+	return Catalog.Format(msgs.locale, "settingsCloseAction", nil)
+}
+
+// CloseActionAsk says "Ask every time"
+// in the language the app shows.
+func CloseActionAsk() string {
+	return i18n.Say(func(l string) string { return In(l).CloseActionAsk() })
+}
+
+// CloseActionAsk says "Ask every time"
+// in the language of msgs.
+func (msgs Messages) CloseActionAsk() string {
+	return Catalog.Format(msgs.locale, "closeActionAsk", nil)
 }
 
 // SettingsFollowSystem says "Follow system"

@@ -4,6 +4,7 @@
   "quitApp": "Quit",
   "minimizeToTray": "Minimize to tray",
   "closeMainWindow": "Close the main window?",
+  "rememberChoice": "Remember my choice",
   "quitStopsTransfer": "Quitting will close the file transfer connection and stop any transfers in progress.",
   "@@locale": "en",
   "addDevice": "Add device",
@@ -18,6 +19,8 @@
   "@settingsLanguage": {
     "description": "Label of the language choice in settings."
   },
+  "settingsCloseAction": "When closing the main window",
+  "closeActionAsk": "Ask every time",
   "settingsFollowSystem": "Follow system",
   "@settingsFollowSystem": {
     "description": "Language option that follows the system language."
