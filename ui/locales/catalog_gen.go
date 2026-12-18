@@ -812,20 +812,20 @@ func (msgs Messages) QualityHighPerformance() string {
 	return Catalog.Format(msgs.locale, "qualityHighPerformance", nil)
 }
 
-// QualityVirtualDisplay says "Adaptive + virtual display"
+// QualityVirtualDisplay says "Virtual display"
 // in the language the app shows.
 //
-// Quality option: Adaptive with a virtual display on the Mac, remote
-// resolution can be changed.
+// Quality option: Adaptive running on a virtual display on the Mac, so the
+// remote resolution can be changed.
 func QualityVirtualDisplay() string {
 	return i18n.Say(func(l string) string { return In(l).QualityVirtualDisplay() })
 }
 
-// QualityVirtualDisplay says "Adaptive + virtual display"
+// QualityVirtualDisplay says "Virtual display"
 // in the language of msgs.
 //
-// Quality option: Adaptive with a virtual display on the Mac, remote
-// resolution can be changed.
+// Quality option: Adaptive running on a virtual display on the Mac, so the
+// remote resolution can be changed.
 func (msgs Messages) QualityVirtualDisplay() string {
 	return Catalog.Format(msgs.locale, "qualityVirtualDisplay", nil)
 }

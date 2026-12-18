@@ -14,7 +14,7 @@ ARD Viewer 是运行在 Windows 上的 Apple 屏幕共享客户端。它连接�
 
 - **无损**（默认）：标准模式，走 TCP 5900，画面用 zlib 无损编码。
 - **Adaptive**：标准模式，画面用 Apple 的 0x3f3 有损瓦片编码，带宽更低。
-- **Adaptive + 虚拟显示器**（实验性）：Adaptive 画面跑在 Mac 新建的虚拟显示器上，远程分辨率可以跟随窗口大小，也可以固定。会话期间 Mac 的物理屏会被隐藏。需要 Mac 支持虚拟显示器（Apple Silicon）；这是非官方组合，只有 zDesk 在 macOS 26 上测过。
+- **虚拟显示器**（实验性）：Adaptive 画面跑在 Mac 新建的虚拟显示器上，远程分辨率可以跟随窗口大小，也可以固定。会话期间 Mac 的物理屏会被隐藏。需要 Mac 支持虚拟显示器（Apple Silicon）；这是非官方组合，只有 zDesk 在 macOS 26 上测过。
 - **高性能**（实验性）：Mac 通过 UDP/SRTP 推送 H.264 视频和 AAC-ELD 音频。
   - 视频默认用 D3D11VA 硬解，硬解不可用时回落到软解。
   - 有声音，用 waveOut 播放。

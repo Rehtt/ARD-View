@@ -62,7 +62,7 @@ func TestEditQualityVirtualDisplay(t *testing.T) {
 		}
 	}
 	if q := newEditForm(vdProfile(), false).quality.Peek(); q != 3 {
-		t.Fatalf("Adaptive + 虚拟显示器应为第四项，实际 %d", q)
+		t.Fatalf("虚拟显示器应为第四项，实际 %d", q)
 	}
 	hpvd := vdProfile()
 	hpvd.HighPerformance = true
@@ -81,7 +81,7 @@ func TestEditQualityVirtualDisplaySaved(t *testing.T) {
 	tt, _, _ := setupWith(t, st)
 	defer tt.Close()
 	menuPick(t, tt, "mac.local", "配置…")
-	if err := tt.Click("Adaptive + 虚拟显示器"); err != nil {
+	if err := tt.Click("虚拟显示器"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.Click("保存"); err != nil {

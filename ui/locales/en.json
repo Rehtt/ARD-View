@@ -210,9 +210,9 @@
   "@qualityHighPerformance": {
     "description": "Quality option."
   },
-  "qualityVirtualDisplay": "Adaptive + virtual display",
+  "qualityVirtualDisplay": "Virtual display",
   "@qualityVirtualDisplay": {
-    "description": "Quality option: Adaptive with a virtual display on the Mac, remote resolution can be changed."
+    "description": "Quality option: Adaptive running on a virtual display on the Mac, so the remote resolution can be changed."
   },
   "quality": "Quality",
   "@quality": {

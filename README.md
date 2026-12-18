@@ -14,7 +14,7 @@ When connecting, pick one of the following four modes under "Quality":
 
 - **Lossless** (default): standard mode over TCP 5900, with lossless zlib encoding of the screen.
 - **Adaptive**: standard mode, with Apple's lossy 0x3f3 tile encoding for lower bandwidth.
-- **Adaptive + virtual display** (experimental): Adaptive on a virtual display the Mac creates, so the remote resolution can follow the window size or be fixed. The Mac's physical screens are hidden during the session. Requires a Mac that supports virtual displays (Apple Silicon); unofficial combination, tested only by zDesk on macOS 26.
+- **Virtual display** (experimental): Adaptive on a virtual display the Mac creates, so the remote resolution can follow the window size or be fixed. The Mac's physical screens are hidden during the session. Requires a Mac that supports virtual displays (Apple Silicon); unofficial combination, tested only by zDesk on macOS 26.
 - **High performance** (experimental): the Mac pushes H.264 video and AAC-ELD audio over UDP/SRTP.
   - Video uses D3D11VA hardware decoding by default and falls back to software decoding when hardware decoding is unavailable.
   - Audio is supported and played through waveOut.

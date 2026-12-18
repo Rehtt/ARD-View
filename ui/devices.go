@@ -130,7 +130,7 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 	if f.isNew {
 		title, pwHint = locales.AddDevice(), locales.Password()
 	}
-	panel.Label(title).Style(s.Width(380), s.Gap(8))
+	panel.Label(title).Style(s.Width(460), s.Gap(8))
 	ui.Text(title).Style(s.FontWeight(s.Bold))
 	ui.TextInput(f.name).Placeholder(locales.NameOptional()).Label(locales.Name())
 	ui.TextInput(f.host).Placeholder(locales.Host()).Label(locales.Host())
