@@ -64,7 +64,7 @@ func TestHomeTransferPasswordAndCardActivation(t *testing.T) {
 		typeInto(t, tt, locales.Password(), testPW)
 		clickHomeTransferControl(t, tt, locales.SavePassword())
 		clickHomeTransferControl(t, tt, locales.Connect())
-		if got := waitDial(t, tt, dialed); got != (dialCall{p.Host, p.User, testPW, p.Port, false, false, true}) {
+		if got := waitDial(t, tt, dialed); got != (dialCall{p.Host, p.User, testPW, p.Port, false, false, true, false}) {
 			t.Fatalf("传输拨号参数 = %+v", got)
 		}
 		if len(st.setCalls()) != 0 || st.saveCount() != 0 {
@@ -108,7 +108,7 @@ func TestHomeTransferPasswordLookupFailure(t *testing.T) {
 	typeInto(t, tt, locales.Password(), "entered")
 	clickHomeTransferControl(t, tt, locales.Connect())
 	reply <- func() (Remote, error) { return newFakeRemote(), nil }
-	if got := waitDial(t, tt, dialed); got != (dialCall{p.Host, p.User, "entered", p.EffectivePort(), false, false, true}) {
+	if got := waitDial(t, tt, dialed); got != (dialCall{p.Host, p.User, "entered", p.EffectivePort(), false, false, true, false}) {
 		t.Fatalf("传输拨号参数 = %+v", got)
 	}
 	checkHomeTransfer(t, tt, p.Title())
@@ -135,7 +135,7 @@ func TestHomeTransferUploadAndDeviceIsolation(t *testing.T) {
 		r := newFakeRemote()
 		reply <- func() (Remote, error) { return &homeTransferRemote{r}, nil }
 		tt.ClickAt(homeTransferButton(t, tt, i))
-		if got := waitDial(t, tt, dialed); got != (dialCall{p.Host, p.User, st.secrets[p.ID], p.EffectivePort(), false, false, true}) {
+		if got := waitDial(t, tt, dialed); got != (dialCall{p.Host, p.User, st.secrets[p.ID], p.EffectivePort(), false, false, true, false}) {
 			t.Fatalf("传输拨号参数 = %+v", got)
 		}
 		checkHomeTransfer(t, tt, p.Title())

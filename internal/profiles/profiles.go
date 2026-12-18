@@ -34,8 +34,10 @@ type Profile struct {
 	Adaptive     bool   `json:"adaptive"`     // 画质：Adaptive
 	// HighPerformance 画质：高性能（UDP 媒体流 + H.264）；与 Adaptive 互斥，同时为真时界面按高性能处理。
 	HighPerformance bool `json:"highPerformance"`
-	Scale           int  `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
-	// HPResolution 高性能会话的分辨率选项下标：0 跟随窗口，其余见 ui 的选项表；上限由 ui 校验，本包只拒绝负数。
+	// VirtualDisplay 画质：Adaptive + 虚拟显示器（标准 RFB 画面，可改远端分辨率）；只在 Adaptive 为真且不是高性能时生效。
+	VirtualDisplay bool `json:"virtualDisplay"`
+	Scale          int  `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
+	// HPResolution 高性能会话和虚拟显示器会话的分辨率选项下标：0 跟随窗口，其余见 ui 的选项表；上限由 ui 校验，本包只拒绝负数。
 	HPResolution int       `json:"hpResolution"`
 	LastUsed     time.Time `json:"lastUsed,omitzero"`
 }

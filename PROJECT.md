@@ -189,6 +189,7 @@ tools/ardprobe/          命令行探测工具：列出认证类型，完成登�
 - 缩放：标准模式不能改变 Mac 的分辨率，窗口缩放只做本地缩放。客户端是 1x 屏而 Mac 是 Retina 时，可以用 `SetServerScaling`（0x08）让 Mac 先缩小再编码，降低带宽。
   - 已完成：顶栏"缩放"菜单：100%（默认）/ 75% / 50% / 适应窗口，会话中可切换，断开重连后保持。适应窗口按画面元素尺寸 × 窗口 DPI（`GetDpiForWindow`）计算，封顶 100%，改窗口大小后防抖 500 ms。生效系数以 Mac 回的显示布局为准，指针和滚轮坐标在 session 里除以生效系数。
   - 真机验证（2026-12-11）：固定比例、适应窗口、点击位置、远程光标、断开重连和 Adaptive 配合都正常。
+  - 已完成（2026-12-18，待真机验证）：画质第四项"Adaptive + 虚拟显示器"，照 zDesk 的非官方 `ard` + `virtual_display = true`。记录层建立后先发开场 0x1d（非 dynamic），再发 SetPixelFormat 和 Adaptive 的 SetEncodings；arm 仍走标准逻辑。第一个 0x451 后发 dynamic 0x1d（1x），之后按分辨率菜单（复用高性能的跟随窗口/固定分辨率和 `HPResolution`）再发，按上次发出的尺寸去重（`internal/remote` 的 `virtualDisplay`）。不发 SetServerScaling 和 SetDisplay，顶栏隐藏缩放和显示器菜单。Mac 不接受 0x1d 时报错断开。代价：会话期间 Mac 的物理屏被隐藏。
 - 断线重连，连接配置持久化，可选把密码存入 Windows 凭据管理器。
   - 已完成（配置持久化）：连接页换成"保存的设备"网格（渐变卡片、搜索、"+"添加、双击连接；右键：连接、配置…、复制、删除…）。设备和全局偏好存在用户数据目录的 `profiles.json`（`internal/profiles`，原子写入，损坏时不覆盖）；勾选"保存密码"时密码存进系统凭据存储（`mygo.Secrets`，键 `profile:<id>`），配置文件里不写密码。每台设备记住画质和缩放，全局记住状态栏开关和系统键。
   - 真机验证（2026-12-11）：添加、连接、重启后保持、右键菜单、凭据管理器读写、搜索都正常。

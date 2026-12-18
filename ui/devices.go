@@ -91,6 +91,8 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 	switch {
 	case p.HighPerformance:
 		f.quality.Set(2)
+	case p.Adaptive && p.VirtualDisplay:
+		f.quality.Set(3)
 	case p.Adaptive:
 		f.quality.Set(1)
 	}
@@ -113,8 +115,10 @@ func (f *editForm) validate() (profiles.Profile, string) {
 		return p, locales.ErrUserEmpty()
 	}
 	p.Port = port
-	p.Adaptive = f.quality.Peek() == 1
-	p.HighPerformance = f.quality.Peek() == 2
+	q := f.quality.Peek()
+	p.Adaptive = q == 1 || q == 3
+	p.HighPerformance = q == 2
+	p.VirtualDisplay = q == 3
 	p.Scale = min(max(f.scale.Peek(), 0), len(scaleChoices)-1)
 	return p, ""
 }
@@ -134,7 +138,7 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 	ui.TextInput(f.user).Placeholder(locales.Username()).Label(locales.Username())
 	ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
 	ui.Checkbox(f.save, locales.SavePassword())
-	ui.Segmented(f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance()).Label(locales.Quality())
+	ui.Segmented(f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance(), locales.QualityVirtualDisplay()).Label(locales.Quality())
 	labels := make([]string, len(scaleChoices))
 	for i, ch := range scaleChoices {
 		labels[i] = ch.label()

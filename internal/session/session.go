@@ -154,6 +154,9 @@ type Session struct {
 	// hp 为真表示高性能会话：画面走 UDP+SRTP，RFB 里的画面矩形只按长度跳过。
 	hp bool
 
+	// virtual 为真表示虚拟显示器会话：标准 RFB 画面，开场发过 0x1d，允许会话中途再发 0x1d。
+	virtual bool
+
 	// scaleBits 是生效的服务端缩放系数（math.Float64bits）。读 goroutine 写，发送方法读；0 表示未设置，按 1 处理。
 	scaleBits atomic.Uint64
 }
@@ -206,6 +209,9 @@ type Options struct {
 	Adaptive bool
 	// HighPerformance 为真时协商高性能模式（SetDisplayConfiguration + 1010 编码），与 Adaptive 互斥。
 	HighPerformance bool
+	// VirtualDisplay 为真时在标准（Adaptive）会话开头先发 SetDisplayConfiguration（0x1d）建一块虚拟显示器，
+	// 之后可用 SendDisplayConfiguration 改分辨率。画面仍走 RFB 帧缓冲，与 HighPerformance 互斥，调用方应同时设置 Adaptive。
+	VirtualDisplay bool
 	// NoFramebufferRequests 保留标准握手，但收到布局后不请求画面。
 	NoFramebufferRequests bool
 }
@@ -266,6 +272,9 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 	if opts.HighPerformance && opts.Adaptive {
 		return nil, errors.New("HighPerformance 与 Adaptive 不能同时使用")
 	}
+	if opts.HighPerformance && opts.VirtualDisplay {
+		return nil, errors.New("HighPerformance 与 VirtualDisplay 不能同时使用")
+	}
 	// 明文阶段和记录层共用同一个 bufio.Reader，避免已缓冲的记录数据丢失。
 	plain := bufio.NewReader(rw)
 	if _, err := rw.Write([]byte{0x81}); err != nil {
@@ -287,6 +296,9 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 	if opts.HighPerformance && (!info.Accepts(0x1c) || !info.Accepts(0x1d)) {
 		return nil, errors.New("Mac 不支持高性能模式") //nolint:staticcheck // Mac 是专有名词。
 	}
+	if opts.VirtualDisplay && !info.Accepts(0x1d) {
+		return nil, errors.New("Mac 不支持虚拟显示器") //nolint:staticcheck // Mac 是专有名词。
+	}
 	key, iv, err := readRekey(plain, wrapKey)
 	if err != nil {
 		return nil, err
@@ -298,6 +310,7 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 		br:                    bufio.NewReader(record.NewReader(plain, key, iv)),
 		w:                     record.NewWriter(rw, key, iv),
 		hp:                    opts.HighPerformance,
+		virtual:               opts.VirtualDisplay,
 	}
 	if s.hp {
 		// 高性能会话不发 SetPixelFormat，第一个布局到达后才发（见 arm）。
@@ -309,6 +322,13 @@ func StartWith(rw io.ReadWriter, wrapKey [16]byte, opts Options) (*Session, erro
 			return nil, err
 		}
 		return s, nil
+	}
+	if s.virtual {
+		// 虚拟显示器会话：先发开场 0x1d（非 dynamic），再照常发 SetPixelFormat 和 SetEncodings。
+		m := hpmedia.OpeningMode
+		if err := s.send(hpmedia.DisplayConfiguration(m[0], m[1], m[2], m[3], false)); err != nil {
+			return nil, fmt.Errorf("发送 SetDisplayConfiguration：%w", err)
+		}
 	}
 	if opts.Adaptive {
 		s.dec = mvs.NewDecoder()
@@ -333,10 +353,10 @@ func (s *Session) SendMediaConfiguration(msg []byte) error {
 }
 
 // SendDisplayConfiguration 发送已构造好的 0x1d 消息（会话中途请求新的显示尺寸），不记录内容。
-// 只能在高性能会话里调用。
+// 只能在高性能会话或虚拟显示器会话里调用。
 func (s *Session) SendDisplayConfiguration(msg []byte) error {
-	if !s.hp {
-		return errors.New("只有高性能会话可以发送显示配置")
+	if !s.hp && !s.virtual {
+		return errors.New("只有高性能会话和虚拟显示器会话可以发送显示配置")
 	}
 	if !s.info.Accepts(0x1d) {
 		return errors.New("服务端不接受显示配置 0x1d")

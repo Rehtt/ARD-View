@@ -210,6 +210,10 @@
   "@qualityHighPerformance": {
     "description": "Quality option."
   },
+  "qualityVirtualDisplay": "Adaptive + virtual display",
+  "@qualityVirtualDisplay": {
+    "description": "Quality option: Adaptive with a virtual display on the Mac, remote resolution can be changed."
+  },
   "quality": "Quality",
   "@quality": {
     "description": "Quality control label."

@@ -275,3 +275,33 @@ func TestNewSettingsFields(t *testing.T) {
 		t.Fatalf("往返后 %+v", d2.Settings)
 	}
 }
+
+func TestVirtualDisplayField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	in := Data{Profiles: []Profile{
+		{ID: "a", Host: "h", Adaptive: true, VirtualDisplay: true, HPResolution: 2},
+		{ID: "b", Host: "h2"},
+	}, Settings: DefaultSettings()}
+	if err := Save(path, in); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Profiles[0].VirtualDisplay || out.Profiles[0].HPResolution != 2 || out.Profiles[1].VirtualDisplay {
+		t.Fatalf("读回 %+v", out.Profiles)
+	}
+	// 旧文件没有该字段时为 false，其余字段不变。
+	legacy := `{"version":1,"profiles":[{"id":"a","host":"h","adaptive":true,"scale":1}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := out.Profiles[0]; p.VirtualDisplay || !p.Adaptive || p.Scale != 1 {
+		t.Fatalf("旧文件读回 %+v", p)
+	}
+}

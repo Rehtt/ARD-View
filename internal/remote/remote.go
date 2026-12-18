@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/Rehtt/ard-view/internal/tcpinfo"
 )
 
-// UI 还没给出窗口尺寸时的兜底：高性能会话首个应答后请求的显示尺寸（像素，1x）。
+// UI 还没给出窗口尺寸时的兜底：高性能会话首个应答后、虚拟显示器会话首个布局后请求的显示尺寸（像素，1x）。
 const (
 	hpResizeWidth  = 1920
 	hpResizeHeight = 1080
@@ -30,6 +31,61 @@ type Conn struct {
 	rd   *countReader
 	// stream 只在高性能会话里非空。
 	stream *hpstream.Stream
+	// virtual 只在虚拟显示器会话里非空。
+	virtual *virtualDisplay
+}
+
+// virtualDisplay 管理虚拟显示器会话的动态 0x1d：首个布局到达后发一次，之后按需改分辨率。
+// Resize 可能从任意 goroutine 调用，onLayout 在读 goroutine 里调用，由 mu 保护。
+type virtualDisplay struct {
+	send                 func(msg []byte) error
+	fallbackW, fallbackH int
+
+	mu        sync.Mutex
+	want      [2]int // 最近请求的目标尺寸
+	requested [2]int // 最近一次实际发出的 0x1d 尺寸
+	laidOut   bool   // 已收到第一个布局
+}
+
+// onLayout 在每个布局到达时调用；只有第一个布局触发发送：优先用 Resize 记下的 want，没有则用兜底尺寸。
+// 即使与当前尺寸相同也要发，这条 0x1d 负责开启动态分辨率。
+func (v *virtualDisplay) onLayout() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.laidOut {
+		return nil
+	}
+	v.laidOut = true
+	w, h := v.want[0], v.want[1]
+	if w <= 0 || h <= 0 {
+		w, h = v.fallbackW, v.fallbackH
+	}
+	return v.sendLocked(w, h)
+}
+
+// resize 请求把虚拟显示器改成 w×h（像素，1x，像素=点）。第一个布局到达前只记录；
+// 去重按上次实际发出的尺寸（Mac 可能回更小的布局）。
+func (v *virtualDisplay) resize(w, h int) error {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.want = [2]int{w, h}
+	if !v.laidOut || v.want == v.requested {
+		return nil
+	}
+	return v.sendLocked(w, h)
+}
+
+// sendLocked 发 0x1d；调用方持有 mu。
+func (v *virtualDisplay) sendLocked(w, h int) error {
+	msg := hpmedia.DisplayConfiguration(uint16(w), uint16(h), uint16(w), uint16(h), true)
+	if err := v.send(msg); err != nil {
+		return fmt.Errorf("发送显示配置：%w", err)
+	}
+	v.requested = [2]int{w, h}
+	return nil
 }
 
 // countReader 累计从连接读到的字节数，只包装 Read。
@@ -68,8 +124,17 @@ func (c *Conn) Close() error {
 // 再清掉帧缓冲相关字段：这种会话的帧缓冲是空白的，不能盖住解码出来的画面。
 func (c *Conn) ReadUpdate() (session.Update, error) {
 	u, err := c.Session.ReadUpdate()
-	if err != nil || c.stream == nil {
+	if err != nil {
 		return u, err
+	}
+	if c.virtual != nil && u.Layout != nil {
+		// 虚拟显示器会话：第一个布局到达后发动态 0x1d；发送失败当作读错误。
+		if err := c.virtual.onLayout(); err != nil {
+			return session.Update{}, err
+		}
+	}
+	if c.stream == nil {
+		return u, nil
 	}
 	if err := c.stream.Feed(u); err != nil {
 		return session.Update{}, err
@@ -114,8 +179,11 @@ func (c *Conn) RequestKeyframe() {
 	}
 }
 
-// ResizeDisplay 请求高性能会话把 Mac 输出改成 w×h（像素，1x）；标准会话什么也不做。
+// ResizeDisplay 请求高性能会话或虚拟显示器会话把 Mac 输出改成 w×h（像素，1x）；其他标准会话什么也不做。
 func (c *Conn) ResizeDisplay(w, h int) error {
+	if c.virtual != nil {
+		return c.virtual.resize(w, h)
+	}
 	if c.stream == nil {
 		return nil
 	}
@@ -179,6 +247,9 @@ func DialWith(ctx context.Context, host string, port int, user, password string,
 		return nil, ctx.Err()
 	}
 	c := &Conn{Session: sess, conn: conn, rd: rd}
+	if opts.VirtualDisplay {
+		c.virtual = &virtualDisplay{send: sess.SendDisplayConfiguration, fallbackW: hpResizeWidth, fallbackH: hpResizeHeight}
+	}
 	if opts.HighPerformance {
 		if c.stream, err = hpstream.New(hpstream.Config{
 			Remote: ip, SendMedia: sess.SendMediaConfiguration, SendDisplay: sess.SendDisplayConfiguration,

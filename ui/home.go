@@ -101,7 +101,10 @@ type hpStatser interface {
 	HPStats() (hpstream.Stats, bool)
 }
 
-// hpResizer 是高性能会话的 Remote 额外提供的接口：请求 Mac 把输出改成指定像素尺寸。
+// canResize 表示会话可以请求改远端分辨率：高性能会话和虚拟显示器会话。
+func (a *activeSession) canResize() bool { return a.hp || a.virtual }
+
+// hpResizer 是高性能会话和虚拟显示器会话的 Remote 额外提供的接口：请求 Mac 把输出改成指定像素尺寸。
 type hpResizer interface {
 	ResizeDisplay(w, h int) error
 }
@@ -318,6 +321,7 @@ type activeSession struct {
 	name            string
 	closed          bool
 	hp              bool // 高性能会话：画面来自解码器，不用帧缓冲
+	virtual         bool // 虚拟显示器会话：画面仍走 RFB 帧缓冲，但可改远端分辨率
 	hpDiag          *hpDiag
 	diag            *ui.Signal[string] // 高性能会话的诊断行，空串表示还没有
 
@@ -883,8 +887,8 @@ func (a *activeSession) applyHPRes() {
 
 // requestScale 请求系数 f，与上一次请求相同则不发。只在主线程调用。
 func (a *activeSession) requestScale(f float64) {
-	// 高性能会话里缩放的行为未验证（留给 4c），不发请求。
-	if a.closed || a.hp || f == a.lastReq {
+	// 高性能会话里缩放的行为未验证（留给 4c），虚拟显示器会话改用分辨率，都不发请求。
+	if a.closed || a.canResize() || f == a.lastReq {
 		return
 	}
 	a.lastReq = f
@@ -961,14 +965,14 @@ func (a *activeSession) fitHP() {
 	a.resizer.put(target)
 }
 
-// bindScale 监听画面元素尺寸：高性能会话防抖 800 ms 后请求分辨率；
+// bindScale 监听画面元素尺寸：高性能会话和虚拟显示器会话防抖 800 ms 后请求分辨率；
 // 标准会话在选择适应窗口时防抖 500 ms 后重新计算缩放。
 func (a *activeSession) bindScale() {
 	c := ui.Current()
 	a.boxSize = a.img.Size()
 	ui.Effect(func() {
 		size := a.boxSize.Get()
-		if a.hp {
+		if a.canResize() {
 			if a.closed || a.resizer == nil || size.Width <= 0 {
 				return
 			}
@@ -1293,6 +1297,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				dec = nil
 			}
 			hp := isHP && dec != nil
+			virtual := !hp && p.Adaptive && p.VirtualDisplay && !p.HighPerformance
 			startPreset := input.PresetPC
 			if settings.CtrlAsCommand {
 				startPreset = input.PresetMac
@@ -1301,6 +1306,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				view: newSessionView(c, w.SetFullScreen), window: w, active: c.WindowActive(),
 				remote:      r,
 				hp:          hp,
+				virtual:     virtual,
 				hpDiag:      &hpDiag{},
 				diag:        ui.NewSignal(""),
 				hpHint:      ui.NewSignal(""),
@@ -1355,7 +1361,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}()
 			go a.clip.run(r.SendPasteboard)
 			go a.scaler.run(r.SetServerScaling)
-			if rs, ok := r.(hpResizer); ok && hp {
+			if rs, ok := r.(hpResizer); ok && (hp || virtual) {
 				a.resizer = newLatestSender[image.Point]()
 				go a.resizer.run(func(p image.Point) error { return rs.ResizeDisplay(p.X, p.Y) })
 				a.applyHPRes() // 固定分辨率在首个应答时就生效；跟随窗口时元素尺寸未到，自然跳过
@@ -1462,9 +1468,9 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				a.view.toolbar(func() {
 					ui.Spacer()
 					a.viewMenuButton()
-					if a.hp {
+					if a.canResize() {
 						a.hpResMenuButton(hpResSel)
-					} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c
+					} else { // 高性能会话里缩放和显示器切换的行为未验证，留给 4c；虚拟显示器会话改用分辨率菜单
 						ui.Show(func() bool { return a.displayN.Get() > 1 }, func() { a.displayMenuButton() })
 						a.scaleMenuButton(scaleSel)
 					}
@@ -1514,7 +1520,11 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			if forTransfer {
 				opts.NoFramebufferRequests = true
 			} else {
-				opts = session.Options{Adaptive: p.Adaptive && !p.HighPerformance, HighPerformance: p.HighPerformance}
+				opts = session.Options{
+					Adaptive:        p.Adaptive && !p.HighPerformance,
+					HighPerformance: p.HighPerformance,
+					VirtualDisplay:  p.Adaptive && p.VirtualDisplay && !p.HighPerformance,
+				}
 			}
 			errText.Set("")
 			entry := entries[p.ID]
