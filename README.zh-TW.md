@@ -48,6 +48,13 @@ ARD Viewer 是執行在 Windows 上的 Apple 螢幕共享用戶端。它連接�
 
 從 [Releases](https://github.com/Rehtt/ard-view/releases) 下載 `ARD-Viewer-<版本>-windows-amd64.zip`，解壓縮後執行 `ARD Viewer.exe`。壓縮檔已包含高效能模式需要的 FFmpeg DLL 和授權文字。
 
+也可以用 [Scoop](https://scoop.sh/) 安裝：
+
+```powershell
+scoop bucket add scoop-rehtt https://github.com/Rehtt/scoop-rehtt.git
+scoop install scoop-rehtt/ard-view
+```
+
 自行從原始碼建置時，標準模式只需要 `ard.exe` 一個檔案。要使用高效能模式，還需要把以下 FFmpeg 共享程式庫放到 exe 所在目錄：
 
 - `avutil-60.dll`

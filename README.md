@@ -48,6 +48,13 @@ Both modes support:
 
 Download `ARD-Viewer-<version>-windows-amd64.zip` from [Releases](https://github.com/Rehtt/ard-view/releases), extract it, and run `ARD Viewer.exe`. The archive already includes the FFmpeg DLLs needed for high performance mode and the license texts.
 
+You can also install it with [Scoop](https://scoop.sh/):
+
+```powershell
+scoop bucket add scoop-rehtt https://github.com/Rehtt/scoop-rehtt.git
+scoop install scoop-rehtt/ard-view
+```
+
 When building from source, standard mode needs only the single file `ard.exe`. To use high performance mode, also put the following FFmpeg shared libraries in the same directory as the exe:
 
 - `avutil-60.dll`
