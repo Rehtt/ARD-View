@@ -52,7 +52,7 @@
 | 项 | 选择 | 说明 |
 |---|---|---|
 | 语言 | Go ≥ 1.27.3 | mygo 的 `go.mod` 要求 1.27.3，本机当前是 1.27.1，需要升级 |
-| GUI | `github.com/egoist/mygo`，固定在 `v1.0.0-beta.10` | MIT 许可。原生 UI 不需要 cgo。仍处于 beta，升级前先看 release notes |
+| GUI | `github.com/egoist/mygo`，固定在 `v1.0.0-beta.14` | MIT 许可。原生 UI 不需要 cgo。仍处于 beta，升级前先看 release notes |
 | 画面显示 | `ui.NewBitmap` + `Bitmap.Update(*image.RGBA)`，通过 `Window.Update` 在主线程提交 | `Update` 直接使用传入的 RGBA 缓冲，不做拷贝，所以必须用双缓冲。`UpdateYUV` 只接受 4:2:0（NV12/I420），不能直接显示 4:4:4 解码帧 |
 | 输入 | `Element.OnPointer` / `OnScroll` / `OnKey` / `OnKeyUp`，配合 `Focusable()` | `KeyEvent.Physical` 给出物理键位，用来做键位映射 |
 | 剪贴板 | mygo 的 Clipboard 模块（`OnChanged`） | |

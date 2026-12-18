@@ -39,7 +39,7 @@ func In(locale string) Messages { return Messages{locale} }
 // ShowMainWindow says "Show main window"
 // in the language the app shows.
 func ShowMainWindow() string {
-	return i18n.Say(func(l string) string { return In(l).ShowMainWindow() })
+	return Catalog.Say("showMainWindow", nil)
 }
 
 // ShowMainWindow says "Show main window"
@@ -51,7 +51,7 @@ func (msgs Messages) ShowMainWindow() string {
 // QuickConnect says "Quick connect"
 // in the language the app shows.
 func QuickConnect() string {
-	return i18n.Say(func(l string) string { return In(l).QuickConnect() })
+	return Catalog.Say("quickConnect", nil)
 }
 
 // QuickConnect says "Quick connect"
@@ -63,7 +63,7 @@ func (msgs Messages) QuickConnect() string {
 // QuitApp says "Quit"
 // in the language the app shows.
 func QuitApp() string {
-	return i18n.Say(func(l string) string { return In(l).QuitApp() })
+	return Catalog.Say("quitApp", nil)
 }
 
 // QuitApp says "Quit"
@@ -75,7 +75,7 @@ func (msgs Messages) QuitApp() string {
 // MinimizeToTray says "Minimize to tray"
 // in the language the app shows.
 func MinimizeToTray() string {
-	return i18n.Say(func(l string) string { return In(l).MinimizeToTray() })
+	return Catalog.Say("minimizeToTray", nil)
 }
 
 // MinimizeToTray says "Minimize to tray"
@@ -87,7 +87,7 @@ func (msgs Messages) MinimizeToTray() string {
 // CloseMainWindow says "Close the main window?"
 // in the language the app shows.
 func CloseMainWindow() string {
-	return i18n.Say(func(l string) string { return In(l).CloseMainWindow() })
+	return Catalog.Say("closeMainWindow", nil)
 }
 
 // CloseMainWindow says "Close the main window?"
@@ -99,7 +99,7 @@ func (msgs Messages) CloseMainWindow() string {
 // RememberChoice says "Remember my choice"
 // in the language the app shows.
 func RememberChoice() string {
-	return i18n.Say(func(l string) string { return In(l).RememberChoice() })
+	return Catalog.Say("rememberChoice", nil)
 }
 
 // RememberChoice says "Remember my choice"
@@ -111,7 +111,7 @@ func (msgs Messages) RememberChoice() string {
 // QuitStopsTransfer says "Quitting will close the file transfer connection and stop any transfers in progress."
 // in the language the app shows.
 func QuitStopsTransfer() string {
-	return i18n.Say(func(l string) string { return In(l).QuitStopsTransfer() })
+	return Catalog.Say("quitStopsTransfer", nil)
 }
 
 // QuitStopsTransfer says "Quitting will close the file transfer connection and stop any transfers in progress."
@@ -125,7 +125,7 @@ func (msgs Messages) QuitStopsTransfer() string {
 //
 // Button label and dialog title for adding a device.
 func AddDevice() string {
-	return i18n.Say(func(l string) string { return In(l).AddDevice() })
+	return Catalog.Say("addDevice", nil)
 }
 
 // AddDevice says "Add device"
@@ -141,7 +141,7 @@ func (msgs Messages) AddDevice() string {
 //
 // Settings button and dialog title.
 func Settings() string {
-	return i18n.Say(func(l string) string { return In(l).Settings() })
+	return Catalog.Say("settings", nil)
 }
 
 // Settings says "Settings"
@@ -157,7 +157,7 @@ func (msgs Messages) Settings() string {
 //
 // Label of the language choice in settings.
 func SettingsLanguage() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsLanguage() })
+	return Catalog.Say("settingsLanguage", nil)
 }
 
 // SettingsLanguage says "Language"
@@ -171,7 +171,7 @@ func (msgs Messages) SettingsLanguage() string {
 // SettingsCloseAction says "When closing the main window"
 // in the language the app shows.
 func SettingsCloseAction() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsCloseAction() })
+	return Catalog.Say("settingsCloseAction", nil)
 }
 
 // SettingsCloseAction says "When closing the main window"
@@ -183,7 +183,7 @@ func (msgs Messages) SettingsCloseAction() string {
 // CloseActionAsk says "Ask every time"
 // in the language the app shows.
 func CloseActionAsk() string {
-	return i18n.Say(func(l string) string { return In(l).CloseActionAsk() })
+	return Catalog.Say("closeActionAsk", nil)
 }
 
 // CloseActionAsk says "Ask every time"
@@ -197,7 +197,7 @@ func (msgs Messages) CloseActionAsk() string {
 //
 // Language option that follows the system language.
 func SettingsFollowSystem() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsFollowSystem() })
+	return Catalog.Say("settingsFollowSystem", nil)
 }
 
 // SettingsFollowSystem says "Follow system"
@@ -213,7 +213,7 @@ func (msgs Messages) SettingsFollowSystem() string {
 //
 // Program version in settings.
 func SettingsVersion(version string) string {
-	return i18n.Say(func(l string) string { return In(l).SettingsVersion(version) })
+	return Catalog.Say("settingsVersion", map[string]any{"version": version})
 }
 
 // SettingsVersion says "Version {version}"
@@ -229,7 +229,7 @@ func (msgs Messages) SettingsVersion(version string) string {
 //
 // Shown in settings when the program has no version number.
 func SettingsVersionDev() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsVersionDev() })
+	return Catalog.Say("settingsVersionDev", nil)
 }
 
 // SettingsVersionDev says "Version: development build"
@@ -245,7 +245,7 @@ func (msgs Messages) SettingsVersionDev() string {
 //
 // Button that closes a dialog.
 func Close() string {
-	return i18n.Say(func(l string) string { return In(l).Close() })
+	return Catalog.Say("close", nil)
 }
 
 // Close says "Close"
@@ -261,7 +261,7 @@ func (msgs Messages) Close() string {
 //
 // Search field placeholder and label.
 func Search() string {
-	return i18n.Say(func(l string) string { return In(l).Search() })
+	return Catalog.Say("search", nil)
 }
 
 // Search says "Search"
@@ -277,7 +277,7 @@ func (msgs Messages) Search() string {
 //
 // Heading and accessible name of the device grid.
 func SavedDevices() string {
-	return i18n.Say(func(l string) string { return In(l).SavedDevices() })
+	return Catalog.Say("savedDevices", nil)
 }
 
 // SavedDevices says "Saved devices"
@@ -293,7 +293,7 @@ func (msgs Messages) SavedDevices() string {
 //
 // Empty device list hint.
 func NoDevices() string {
-	return i18n.Say(func(l string) string { return In(l).NoDevices() })
+	return Catalog.Say("noDevices", nil)
 }
 
 // NoDevices says "No saved devices yet. Click + to add one"
@@ -309,7 +309,7 @@ func (msgs Messages) NoDevices() string {
 //
 // Shown when the profile file cannot be read.
 func LoadConfigFailed(error string) string {
-	return i18n.Say(func(l string) string { return In(l).LoadConfigFailed(error) })
+	return Catalog.Say("loadConfigFailed", map[string]any{"error": error})
 }
 
 // LoadConfigFailed says "Failed to read configuration: {error}"
@@ -325,7 +325,7 @@ func (msgs Messages) LoadConfigFailed(error string) string {
 //
 // Shown when an established connection drops.
 func ConnectionLost(error string) string {
-	return i18n.Say(func(l string) string { return In(l).ConnectionLost(error) })
+	return Catalog.Say("connectionLost", map[string]any{"error": error})
 }
 
 // ConnectionLost says "Connection lost: {error}"
@@ -341,7 +341,7 @@ func (msgs Messages) ConnectionLost(error string) string {
 //
 // Shown when connecting fails.
 func ConnectionFailed(error string) string {
-	return i18n.Say(func(l string) string { return In(l).ConnectionFailed(error) })
+	return Catalog.Say("connectionFailed", map[string]any{"error": error})
 }
 
 // ConnectionFailed says "Connection failed: {error}"
@@ -357,7 +357,7 @@ func (msgs Messages) ConnectionFailed(error string) string {
 //
 // Delete confirmation dialog name.
 func DeleteDevice() string {
-	return i18n.Say(func(l string) string { return In(l).DeleteDevice() })
+	return Catalog.Say("deleteDevice", nil)
 }
 
 // DeleteDevice says "Delete device"
@@ -373,7 +373,7 @@ func (msgs Messages) DeleteDevice() string {
 //
 // Delete confirmation question.
 func DeleteDeviceConfirm(name string) string {
-	return i18n.Say(func(l string) string { return In(l).DeleteDeviceConfirm(name) })
+	return Catalog.Say("deleteDeviceConfirm", map[string]any{"name": name})
 }
 
 // DeleteDeviceConfirm says "Delete {name}?"
@@ -389,7 +389,7 @@ func (msgs Messages) DeleteDeviceConfirm(name string) string {
 //
 // Cancel button.
 func Cancel() string {
-	return i18n.Say(func(l string) string { return In(l).Cancel() })
+	return Catalog.Say("cancel", nil)
 }
 
 // Cancel says "Cancel"
@@ -405,7 +405,7 @@ func (msgs Messages) Cancel() string {
 //
 // Delete button.
 func Delete() string {
-	return i18n.Say(func(l string) string { return In(l).Delete() })
+	return Catalog.Say("delete", nil)
 }
 
 // Delete says "Delete"
@@ -421,7 +421,7 @@ func (msgs Messages) Delete() string {
 //
 // Button that ends the session.
 func Disconnect() string {
-	return i18n.Say(func(l string) string { return In(l).Disconnect() })
+	return Catalog.Say("disconnect", nil)
 }
 
 // Disconnect says "Disconnect"
@@ -437,7 +437,7 @@ func (msgs Messages) Disconnect() string {
 //
 // Accessible name of the remote screen.
 func RemoteScreen() string {
-	return i18n.Say(func(l string) string { return In(l).RemoteScreen() })
+	return Catalog.Say("remoteScreen", nil)
 }
 
 // RemoteScreen says "Remote screen"
@@ -453,7 +453,7 @@ func (msgs Messages) RemoteScreen() string {
 //
 // Accessible name of the remote cursor image.
 func RemoteCursor() string {
-	return i18n.Say(func(l string) string { return In(l).RemoteCursor() })
+	return Catalog.Say("remoteCursor", nil)
 }
 
 // RemoteCursor says "Remote cursor"
@@ -469,7 +469,7 @@ func (msgs Messages) RemoteCursor() string {
 //
 // Name given to a duplicated device.
 func DuplicateName(name string) string {
-	return i18n.Say(func(l string) string { return In(l).DuplicateName(name) })
+	return Catalog.Say("duplicateName", map[string]any{"name": name})
 }
 
 // DuplicateName says "{name} copy"
@@ -485,7 +485,7 @@ func (msgs Messages) DuplicateName(name string) string {
 //
 // Second line of a device card without a saved password.
 func NoCredentials() string {
-	return i18n.Say(func(l string) string { return In(l).NoCredentials() })
+	return Catalog.Say("noCredentials", nil)
 }
 
 // NoCredentials says "No credentials"
@@ -501,7 +501,7 @@ func (msgs Messages) NoCredentials() string {
 //
 // Menu item and button that connects.
 func Connect() string {
-	return i18n.Say(func(l string) string { return In(l).Connect() })
+	return Catalog.Say("connect", nil)
 }
 
 // Connect says "Connect"
@@ -517,7 +517,7 @@ func (msgs Messages) Connect() string {
 //
 // Menu item that edits a device.
 func Configure() string {
-	return i18n.Say(func(l string) string { return In(l).Configure() })
+	return Catalog.Say("configure", nil)
 }
 
 // Configure says "Configure…"
@@ -533,7 +533,7 @@ func (msgs Messages) Configure() string {
 //
 // Menu item that duplicates a device.
 func Duplicate() string {
-	return i18n.Say(func(l string) string { return In(l).Duplicate() })
+	return Catalog.Say("duplicate", nil)
 }
 
 // Duplicate says "Duplicate"
@@ -549,7 +549,7 @@ func (msgs Messages) Duplicate() string {
 //
 // Menu item that deletes a device.
 func DeleteEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).DeleteEllipsis() })
+	return Catalog.Say("deleteEllipsis", nil)
 }
 
 // DeleteEllipsis says "Delete…"
@@ -563,7 +563,7 @@ func (msgs Messages) DeleteEllipsis() string {
 // ConnectingToDevice says "Connecting…"
 // in the language the app shows.
 func ConnectingToDevice() string {
-	return i18n.Say(func(l string) string { return In(l).ConnectingToDevice() })
+	return Catalog.Say("connectingToDevice", nil)
 }
 
 // ConnectingToDevice says "Connecting…"
@@ -577,7 +577,7 @@ func (msgs Messages) ConnectingToDevice() string {
 //
 // Accessible name of the connecting spinner.
 func Connecting() string {
-	return i18n.Say(func(l string) string { return In(l).Connecting() })
+	return Catalog.Say("connecting", nil)
 }
 
 // Connecting says "Connecting"
@@ -593,7 +593,7 @@ func (msgs Messages) Connecting() string {
 //
 // Validation error.
 func ErrHostEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).ErrHostEmpty() })
+	return Catalog.Say("errHostEmpty", nil)
 }
 
 // ErrHostEmpty says "Host cannot be empty"
@@ -609,7 +609,7 @@ func (msgs Messages) ErrHostEmpty() string {
 //
 // Validation error.
 func ErrPortInvalid() string {
-	return i18n.Say(func(l string) string { return In(l).ErrPortInvalid() })
+	return Catalog.Say("errPortInvalid", nil)
 }
 
 // ErrPortInvalid says "Port must be an integer from 1 to 65535"
@@ -625,7 +625,7 @@ func (msgs Messages) ErrPortInvalid() string {
 //
 // Validation error.
 func ErrUserEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).ErrUserEmpty() })
+	return Catalog.Say("errUserEmpty", nil)
 }
 
 // ErrUserEmpty says "Username cannot be empty"
@@ -641,7 +641,7 @@ func (msgs Messages) ErrUserEmpty() string {
 //
 // Edit dialog title.
 func ConfigureDevice() string {
-	return i18n.Say(func(l string) string { return In(l).ConfigureDevice() })
+	return Catalog.Say("configureDevice", nil)
 }
 
 // ConfigureDevice says "Configure device"
@@ -657,7 +657,7 @@ func (msgs Messages) ConfigureDevice() string {
 //
 // Password field placeholder when editing.
 func PasswordUnchanged() string {
-	return i18n.Say(func(l string) string { return In(l).PasswordUnchanged() })
+	return Catalog.Say("passwordUnchanged", nil)
 }
 
 // PasswordUnchanged says "Leave unchanged"
@@ -673,7 +673,7 @@ func (msgs Messages) PasswordUnchanged() string {
 //
 // Password field label.
 func Password() string {
-	return i18n.Say(func(l string) string { return In(l).Password() })
+	return Catalog.Say("password", nil)
 }
 
 // Password says "Password"
@@ -689,7 +689,7 @@ func (msgs Messages) Password() string {
 //
 // Name field placeholder.
 func NameOptional() string {
-	return i18n.Say(func(l string) string { return In(l).NameOptional() })
+	return Catalog.Say("nameOptional", nil)
 }
 
 // NameOptional says "Name (optional)"
@@ -705,7 +705,7 @@ func (msgs Messages) NameOptional() string {
 //
 // Name field label.
 func Name() string {
-	return i18n.Say(func(l string) string { return In(l).Name() })
+	return Catalog.Say("name", nil)
 }
 
 // Name says "Name"
@@ -721,7 +721,7 @@ func (msgs Messages) Name() string {
 //
 // Host field.
 func Host() string {
-	return i18n.Say(func(l string) string { return In(l).Host() })
+	return Catalog.Say("host", nil)
 }
 
 // Host says "Host"
@@ -737,7 +737,7 @@ func (msgs Messages) Host() string {
 //
 // Port field.
 func Port() string {
-	return i18n.Say(func(l string) string { return In(l).Port() })
+	return Catalog.Say("port", nil)
 }
 
 // Port says "Port"
@@ -753,7 +753,7 @@ func (msgs Messages) Port() string {
 //
 // Username field.
 func Username() string {
-	return i18n.Say(func(l string) string { return In(l).Username() })
+	return Catalog.Say("username", nil)
 }
 
 // Username says "Username"
@@ -769,7 +769,7 @@ func (msgs Messages) Username() string {
 //
 // Checkbox.
 func SavePassword() string {
-	return i18n.Say(func(l string) string { return In(l).SavePassword() })
+	return Catalog.Say("savePassword", nil)
 }
 
 // SavePassword says "Save password"
@@ -785,7 +785,7 @@ func (msgs Messages) SavePassword() string {
 //
 // Quality option.
 func QualityLossless() string {
-	return i18n.Say(func(l string) string { return In(l).QualityLossless() })
+	return Catalog.Say("qualityLossless", nil)
 }
 
 // QualityLossless says "Lossless"
@@ -801,7 +801,7 @@ func (msgs Messages) QualityLossless() string {
 //
 // Quality option.
 func QualityHighPerformance() string {
-	return i18n.Say(func(l string) string { return In(l).QualityHighPerformance() })
+	return Catalog.Say("qualityHighPerformance", nil)
 }
 
 // QualityHighPerformance says "High performance"
@@ -818,7 +818,7 @@ func (msgs Messages) QualityHighPerformance() string {
 // Quality option: Adaptive running on a virtual display on the Mac, so the
 // remote resolution can be changed.
 func QualityVirtualDisplay() string {
-	return i18n.Say(func(l string) string { return In(l).QualityVirtualDisplay() })
+	return Catalog.Say("qualityVirtualDisplay", nil)
 }
 
 // QualityVirtualDisplay says "Virtual display"
@@ -835,7 +835,7 @@ func (msgs Messages) QualityVirtualDisplay() string {
 //
 // Tooltip of the Lossless quality option.
 func QualityLosslessTip() string {
-	return i18n.Say(func(l string) string { return In(l).QualityLosslessTip() })
+	return Catalog.Say("qualityLosslessTip", nil)
 }
 
 // QualityLosslessTip says "Standard mode. Sends the raw picture: best quality, most bandwidth. Scale can be set."
@@ -851,7 +851,7 @@ func (msgs Messages) QualityLosslessTip() string {
 //
 // Tooltip of the Adaptive quality option.
 func QualityAdaptiveTip() string {
-	return i18n.Say(func(l string) string { return In(l).QualityAdaptiveTip() })
+	return Catalog.Say("qualityAdaptiveTip", nil)
 }
 
 // QualityAdaptiveTip says "Standard mode. Adjusts quality to the network: less bandwidth. Scale can be set."
@@ -867,7 +867,7 @@ func (msgs Messages) QualityAdaptiveTip() string {
 //
 // Tooltip of the High performance quality option.
 func QualityHighPerformanceTip() string {
-	return i18n.Say(func(l string) string { return In(l).QualityHighPerformanceTip() })
+	return Catalog.Say("qualityHighPerformanceTip", nil)
 }
 
 // QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 or HEVC video over UDP to a virtual display it crea…"
@@ -883,7 +883,7 @@ func (msgs Messages) QualityHighPerformanceTip() string {
 //
 // Tooltip of the Virtual display quality option.
 func QualityVirtualDisplayTip() string {
-	return i18n.Say(func(l string) string { return In(l).QualityVirtualDisplayTip() })
+	return Catalog.Say("qualityVirtualDisplayTip", nil)
 }
 
 // QualityVirtualDisplayTip says "Standard mode Adaptive plus a virtual display. The remote resolution follows the setting, and the Mac's main display …"
@@ -899,7 +899,7 @@ func (msgs Messages) QualityVirtualDisplayTip() string {
 //
 // Quality control label.
 func Quality() string {
-	return i18n.Say(func(l string) string { return In(l).Quality() })
+	return Catalog.Say("quality", nil)
 }
 
 // Quality says "Quality"
@@ -915,7 +915,7 @@ func (msgs Messages) Quality() string {
 //
 // Scale control and menu label.
 func Scale() string {
-	return i18n.Say(func(l string) string { return In(l).Scale() })
+	return Catalog.Say("scale", nil)
 }
 
 // Scale says "Scale"
@@ -931,7 +931,7 @@ func (msgs Messages) Scale() string {
 //
 // Scale option.
 func ScaleFit() string {
-	return i18n.Say(func(l string) string { return In(l).ScaleFit() })
+	return Catalog.Say("scaleFit", nil)
 }
 
 // ScaleFit says "Fit window"
@@ -947,7 +947,7 @@ func (msgs Messages) ScaleFit() string {
 //
 // Save button.
 func Save() string {
-	return i18n.Say(func(l string) string { return In(l).Save() })
+	return Catalog.Say("save", nil)
 }
 
 // Save says "Save"
@@ -963,7 +963,7 @@ func (msgs Messages) Save() string {
 //
 // Password dialog name.
 func EnterPassword() string {
-	return i18n.Say(func(l string) string { return In(l).EnterPassword() })
+	return Catalog.Say("enterPassword", nil)
 }
 
 // EnterPassword says "Enter password"
@@ -979,7 +979,7 @@ func (msgs Messages) EnterPassword() string {
 //
 // Resolution option.
 func FollowWindow() string {
-	return i18n.Say(func(l string) string { return In(l).FollowWindow() })
+	return Catalog.Say("followWindow", nil)
 }
 
 // FollowWindow says "Follow window"
@@ -995,7 +995,7 @@ func (msgs Messages) FollowWindow() string {
 //
 // Resolution menu.
 func Resolution() string {
-	return i18n.Say(func(l string) string { return In(l).Resolution() })
+	return Catalog.Say("resolution", nil)
 }
 
 // Resolution says "Resolution"
@@ -1012,7 +1012,7 @@ func (msgs Messages) Resolution() string {
 // Label of the video codec choice in the device dialog (High performance
 // only).
 func Codec() string {
-	return i18n.Say(func(l string) string { return In(l).Codec() })
+	return Catalog.Say("codec", nil)
 }
 
 // Codec says "Codec"
@@ -1029,7 +1029,7 @@ func (msgs Messages) Codec() string {
 //
 // Tooltip of the H.264 codec option.
 func CodecH264Tip() string {
-	return i18n.Say(func(l string) string { return In(l).CodecH264Tip() })
+	return Catalog.Say("codecH264Tip", nil)
 }
 
 // CodecH264Tip says "Hardware decoding on the GPU, low CPU use. Chroma 4:2:0, so text edges show slight color fringing, and the bandwidth …"
@@ -1045,7 +1045,7 @@ func (msgs Messages) CodecH264Tip() string {
 //
 // Tooltip of the HEVC codec option.
 func CodecHEVCTip() string {
-	return i18n.Say(func(l string) string { return In(l).CodecHEVCTip() })
+	return Catalog.Say("codecHEVCTip", nil)
 }
 
 // CodecHEVCTip says "4:4:4 quality: sharper text and lower bandwidth. Most GPUs cannot decode 4:4:4 in hardware, so the CPU decodes it in …"
@@ -1061,7 +1061,7 @@ func (msgs Messages) CodecHEVCTip() string {
 //
 // Session view menu.
 func MenuView() string {
-	return i18n.Say(func(l string) string { return In(l).MenuView() })
+	return Catalog.Say("menuView", nil)
 }
 
 // MenuView says "View"
@@ -1077,7 +1077,7 @@ func (msgs Messages) MenuView() string {
 //
 // Session view mode.
 func ViewNormal() string {
-	return i18n.Say(func(l string) string { return In(l).ViewNormal() })
+	return Catalog.Say("viewNormal", nil)
 }
 
 // ViewNormal says "Normal window"
@@ -1093,7 +1093,7 @@ func (msgs Messages) ViewNormal() string {
 //
 // Session view mode.
 func ViewWindowedFullscreen() string {
-	return i18n.Say(func(l string) string { return In(l).ViewWindowedFullscreen() })
+	return Catalog.Say("viewWindowedFullscreen", nil)
 }
 
 // ViewWindowedFullscreen says "Windowed fullscreen"
@@ -1109,7 +1109,7 @@ func (msgs Messages) ViewWindowedFullscreen() string {
 //
 // Session view mode.
 func ViewFullscreen() string {
-	return i18n.Say(func(l string) string { return In(l).ViewFullscreen() })
+	return Catalog.Say("viewFullscreen", nil)
 }
 
 // ViewFullscreen says "Full screen"
@@ -1125,7 +1125,7 @@ func (msgs Messages) ViewFullscreen() string {
 //
 // Header menu.
 func MenuStatus() string {
-	return i18n.Say(func(l string) string { return In(l).MenuStatus() })
+	return Catalog.Say("menuStatus", nil)
 }
 
 // MenuStatus says "Status"
@@ -1141,7 +1141,7 @@ func (msgs Messages) MenuStatus() string {
 //
 // Status menu item.
 func MenuFps() string {
-	return i18n.Say(func(l string) string { return In(l).MenuFps() })
+	return Catalog.Say("menuFps", nil)
 }
 
 // MenuFps says "Frame rate"
@@ -1157,7 +1157,7 @@ func (msgs Messages) MenuFps() string {
 //
 // Status menu item.
 func MenuLatency() string {
-	return i18n.Say(func(l string) string { return In(l).MenuLatency() })
+	return Catalog.Say("menuLatency", nil)
 }
 
 // MenuLatency says "Latency"
@@ -1173,7 +1173,7 @@ func (msgs Messages) MenuLatency() string {
 //
 // Status menu item.
 func MenuSpeed() string {
-	return i18n.Say(func(l string) string { return In(l).MenuSpeed() })
+	return Catalog.Say("menuSpeed", nil)
 }
 
 // MenuSpeed says "Network speed"
@@ -1189,7 +1189,7 @@ func (msgs Messages) MenuSpeed() string {
 //
 // Status menu item.
 func MenuDuration() string {
-	return i18n.Say(func(l string) string { return In(l).MenuDuration() })
+	return Catalog.Say("menuDuration", nil)
 }
 
 // MenuDuration says "Duration"
@@ -1205,7 +1205,7 @@ func (msgs Messages) MenuDuration() string {
 //
 // Status menu item.
 func MenuMemory() string {
-	return i18n.Say(func(l string) string { return In(l).MenuMemory() })
+	return Catalog.Say("menuMemory", nil)
 }
 
 // MenuMemory says "Memory"
@@ -1221,7 +1221,7 @@ func (msgs Messages) MenuMemory() string {
 //
 // Status menu item.
 func MenuDebug() string {
-	return i18n.Say(func(l string) string { return In(l).MenuDebug() })
+	return Catalog.Say("menuDebug", nil)
 }
 
 // MenuDebug says "Debug info"
@@ -1237,7 +1237,7 @@ func (msgs Messages) MenuDebug() string {
 //
 // Header menu.
 func MenuInput() string {
-	return i18n.Say(func(l string) string { return In(l).MenuInput() })
+	return Catalog.Say("menuInput", nil)
 }
 
 // MenuInput says "Input"
@@ -1253,7 +1253,7 @@ func (msgs Messages) MenuInput() string {
 //
 // Input menu item.
 func ForwardSystemKeys() string {
-	return i18n.Say(func(l string) string { return In(l).ForwardSystemKeys() })
+	return Catalog.Say("forwardSystemKeys", nil)
 }
 
 // ForwardSystemKeys says "Forward Win, Alt+Tab, etc."
@@ -1269,7 +1269,7 @@ func (msgs Messages) ForwardSystemKeys() string {
 //
 // Input menu item.
 func ReverseScroll() string {
-	return i18n.Say(func(l string) string { return In(l).ReverseScroll() })
+	return Catalog.Say("reverseScroll", nil)
 }
 
 // ReverseScroll says "Reverse scrolling"
@@ -1285,7 +1285,7 @@ func (msgs Messages) ReverseScroll() string {
 //
 // Input submenu.
 func Clipboard() string {
-	return i18n.Say(func(l string) string { return In(l).Clipboard() })
+	return Catalog.Say("clipboard", nil)
 }
 
 // Clipboard says "Clipboard"
@@ -1301,7 +1301,7 @@ func (msgs Messages) Clipboard() string {
 //
 // Clipboard menu item.
 func ClipToMac() string {
-	return i18n.Say(func(l string) string { return In(l).ClipToMac() })
+	return Catalog.Say("clipToMac", nil)
 }
 
 // ClipToMac says "This PC → Mac"
@@ -1317,7 +1317,7 @@ func (msgs Messages) ClipToMac() string {
 //
 // Clipboard menu item.
 func ClipFromMac() string {
-	return i18n.Say(func(l string) string { return In(l).ClipFromMac() })
+	return Catalog.Say("clipFromMac", nil)
 }
 
 // ClipFromMac says "Mac → This PC"
@@ -1333,7 +1333,7 @@ func (msgs Messages) ClipFromMac() string {
 //
 // Header menu.
 func MenuDisplay() string {
-	return i18n.Say(func(l string) string { return In(l).MenuDisplay() })
+	return Catalog.Say("menuDisplay", nil)
 }
 
 // MenuDisplay says "Display"
@@ -1349,7 +1349,7 @@ func (msgs Messages) MenuDisplay() string {
 //
 // Menu item for one display.
 func DisplayItem(n int, w int, h int) string {
-	return i18n.Say(func(l string) string { return In(l).DisplayItem(n, w, h) })
+	return Catalog.Say("displayItem", map[string]any{"n": n, "w": w, "h": h})
 }
 
 // DisplayItem says "Display {n, number, ::group-off} ({w, number, ::group-off}×{h, number, ::group-off})"
@@ -1365,7 +1365,7 @@ func (msgs Messages) DisplayItem(n int, w int, h int) string {
 //
 // Menu item for the main display.
 func DisplayItemMain(n int, w int, h int) string {
-	return i18n.Say(func(l string) string { return In(l).DisplayItemMain(n, w, h) })
+	return Catalog.Say("displayItemMain", map[string]any{"n": n, "w": w, "h": h})
 }
 
 // DisplayItemMain says "Display {n, number, ::group-off} ({w, number, ::group-off}×{h, number, ::group-off}) · Main"
@@ -1381,7 +1381,7 @@ func (msgs Messages) DisplayItemMain(n int, w int, h int) string {
 //
 // Menu item.
 func AllDisplays() string {
-	return i18n.Say(func(l string) string { return In(l).AllDisplays() })
+	return Catalog.Say("allDisplays", nil)
 }
 
 // AllDisplays says "All displays"
@@ -1397,7 +1397,7 @@ func (msgs Messages) AllDisplays() string {
 //
 // Button shown while PC key mapping is active.
 func MacKeys() string {
-	return i18n.Say(func(l string) string { return In(l).MacKeys() })
+	return Catalog.Say("macKeys", nil)
 }
 
 // MacKeys says "Mac keys"
@@ -1413,7 +1413,7 @@ func (msgs Messages) MacKeys() string {
 //
 // Header: frames per second.
 func StatFps(n int) string {
-	return i18n.Say(func(l string) string { return In(l).StatFps(n) })
+	return Catalog.Say("statFps", map[string]any{"n": n})
 }
 
 // StatFps says "{n, number, ::group-off} fps"
@@ -1429,7 +1429,7 @@ func (msgs Messages) StatFps(n int) string {
 //
 // Header: latency; value is like 12 ms.
 func StatLatency(value string) string {
-	return i18n.Say(func(l string) string { return In(l).StatLatency(value) })
+	return Catalog.Say("statLatency", map[string]any{"value": value})
 }
 
 // StatLatency says "Latency {value}"
@@ -1445,7 +1445,7 @@ func (msgs Messages) StatLatency(value string) string {
 //
 // Header: network speed; value is like 1.5 MB/s.
 func StatSpeed(value string) string {
-	return i18n.Say(func(l string) string { return In(l).StatSpeed(value) })
+	return Catalog.Say("statSpeed", map[string]any{"value": value})
 }
 
 // StatSpeed says "Speed {value}"
@@ -1461,7 +1461,7 @@ func (msgs Messages) StatSpeed(value string) string {
 //
 // Header: session duration; value is like 01:23.
 func StatDuration(value string) string {
-	return i18n.Say(func(l string) string { return In(l).StatDuration(value) })
+	return Catalog.Say("statDuration", map[string]any{"value": value})
 }
 
 // StatDuration says "Duration {value}"
@@ -1477,7 +1477,7 @@ func (msgs Messages) StatDuration(value string) string {
 //
 // Header: memory use; value is like 12.5 MB.
 func StatMemory(value string) string {
-	return i18n.Say(func(l string) string { return In(l).StatMemory(value) })
+	return Catalog.Say("statMemory", map[string]any{"value": value})
 }
 
 // StatMemory says "Memory {value}"
@@ -1493,7 +1493,7 @@ func (msgs Messages) StatMemory(value string) string {
 //
 // Diagnostics fragment.
 func DiagResizes(n int) string {
-	return i18n.Say(func(l string) string { return In(l).DiagResizes(n) })
+	return Catalog.Say("diagResizes", map[string]any{"n": n})
 }
 
 // DiagResizes says " · Resizes {n, number, ::group-off}"
@@ -1509,9 +1509,7 @@ func (msgs Messages) DiagResizes(n int) string {
 //
 // High-performance session diagnostics line.
 func DiagMain(codec string, stage string, w int, h int, resize string, offers int, answers int, video int, foreign int, authFail int, rtp int, audio int, audioRtp int, audioAuthFail int, frames int, audioErrs int, audioLost int, bufMs int, units int, lost int, overflow int, calls int, images int, errs int) string {
-	return i18n.Say(func(l string) string {
-		return In(l).DiagMain(codec, stage, w, h, resize, offers, answers, video, foreign, authFail, rtp, audio, audioRtp, audioAuthFail, frames, audioErrs, audioLost, bufMs, units, lost, overflow, calls, images, errs)
-	})
+	return Catalog.Say("diagMain", map[string]any{"codec": codec, "stage": stage, "w": w, "h": h, "resize": resize, "offers": offers, "answers": answers, "video": video, "foreign": foreign, "authFail": authFail, "rtp": rtp, "audio": audio, "audioRtp": audioRtp, "audioAuthFail": audioAuthFail, "frames": frames, "audioErrs": audioErrs, "audioLost": audioLost, "bufMs": bufMs, "units": units, "lost": lost, "overflow": overflow, "calls": calls, "images": images, "errs": errs})
 }
 
 // DiagMain says "HP: {codec}{stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::g…"
@@ -1527,7 +1525,7 @@ func (msgs Messages) DiagMain(codec string, stage string, w int, h int, resize s
 //
 // Diagnostics fragment.
 func DiagError(error string) string {
-	return i18n.Say(func(l string) string { return In(l).DiagError(error) })
+	return Catalog.Say("diagError", map[string]any{"error": error})
 }
 
 // DiagError says "Error: {error}"
@@ -1543,7 +1541,7 @@ func (msgs Messages) DiagError(error string) string {
 //
 // Diagnostics fragment.
 func DiagAudioError(error string) string {
-	return i18n.Say(func(l string) string { return In(l).DiagAudioError(error) })
+	return Catalog.Say("diagAudioError", map[string]any{"error": error})
 }
 
 // DiagAudioError says "Audio error: {error}"
@@ -1559,7 +1557,7 @@ func (msgs Messages) DiagAudioError(error string) string {
 //
 // Decoder method.
 func MethodHW(format string) string {
-	return i18n.Say(func(l string) string { return In(l).MethodHW(format) })
+	return Catalog.Say("methodHW", map[string]any{"format": format})
 }
 
 // MethodHW says "Decode d3d11va/{format}"
@@ -1575,7 +1573,7 @@ func (msgs Messages) MethodHW(format string) string {
 //
 // Decoder method.
 func MethodSoftNoHW(error string) string {
-	return i18n.Say(func(l string) string { return In(l).MethodSoftNoHW(error) })
+	return Catalog.Say("methodSoftNoHW", map[string]any{"error": error})
 }
 
 // MethodSoftNoHW says "Decode software (hardware decoding unavailable: {error})"
@@ -1591,7 +1589,7 @@ func (msgs Messages) MethodSoftNoHW(error string) string {
 //
 // Decoder method.
 func MethodSoft(format string) string {
-	return i18n.Say(func(l string) string { return In(l).MethodSoft(format) })
+	return Catalog.Say("methodSoft", map[string]any{"format": format})
 }
 
 // MethodSoft says "Decode software/{format}"
@@ -1607,7 +1605,7 @@ func (msgs Messages) MethodSoft(format string) string {
 //
 // Hint shown when no UDP data arrives.
 func HpNoUDPHint() string {
-	return i18n.Say(func(l string) string { return In(l).HpNoUDPHint() })
+	return Catalog.Say("hpNoUDPHint", nil)
 }
 
 // HpNoUDPHint says "No media data (UDP) from the Mac 5 seconds after the offer was sent. Check that the host address is one the Mac can r…"
@@ -1623,7 +1621,7 @@ func (msgs Messages) HpNoUDPHint() string {
 //
 // Error text for a missing saved password.
 func NoSavedPassword() string {
-	return i18n.Say(func(l string) string { return In(l).NoSavedPassword() })
+	return Catalog.Say("noSavedPassword", nil)
 }
 
 // NoSavedPassword says "No saved password"
@@ -1639,7 +1637,7 @@ func (msgs Messages) NoSavedPassword() string {
 //
 // Top bar menu for file transfer.
 func MenuFile() string {
-	return i18n.Say(func(l string) string { return In(l).MenuFile() })
+	return Catalog.Say("menuFile", nil)
 }
 
 // MenuFile says "File"
@@ -1655,7 +1653,7 @@ func (msgs Messages) MenuFile() string {
 //
 // Menu item that opens the local file picker for uploading to the Mac.
 func UploadFiles() string {
-	return i18n.Say(func(l string) string { return In(l).UploadFiles() })
+	return Catalog.Say("uploadFiles", nil)
 }
 
 // UploadFiles says "Upload files…"
@@ -1671,7 +1669,7 @@ func (msgs Messages) UploadFiles() string {
 //
 // Menu item that opens the dialog for entering a Mac file path to download.
 func DownloadFile() string {
-	return i18n.Say(func(l string) string { return In(l).DownloadFile() })
+	return Catalog.Say("downloadFile", nil)
 }
 
 // DownloadFile says "Download file…"
@@ -1687,7 +1685,7 @@ func (msgs Messages) DownloadFile() string {
 //
 // Hint shown while files are dragged over the remote screen.
 func FileDropHint(dir string) string {
-	return i18n.Say(func(l string) string { return In(l).FileDropHint(dir) })
+	return Catalog.Say("fileDropHint", map[string]any{"dir": dir})
 }
 
 // FileDropHint says "Release to upload to Mac: {dir}"
@@ -1703,7 +1701,7 @@ func (msgs Messages) FileDropHint(dir string) string {
 //
 // Title of the in-session download dialog and native save dialog.
 func DownloadDialogTitle() string {
-	return i18n.Say(func(l string) string { return In(l).DownloadDialogTitle() })
+	return Catalog.Say("downloadDialogTitle", nil)
 }
 
 // DownloadDialogTitle says "Download file"
@@ -1719,7 +1717,7 @@ func (msgs Messages) DownloadDialogTitle() string {
 //
 // Label of the remote file path field in the download dialog.
 func DownloadPathLabel() string {
-	return i18n.Say(func(l string) string { return In(l).DownloadPathLabel() })
+	return Catalog.Say("downloadPathLabel", nil)
 }
 
 // DownloadPathLabel says "Mac file path"
@@ -1735,7 +1733,7 @@ func (msgs Messages) DownloadPathLabel() string {
 //
 // Confirm button of the download dialog.
 func DownloadAction() string {
-	return i18n.Say(func(l string) string { return In(l).DownloadAction() })
+	return Catalog.Say("downloadAction", nil)
 }
 
 // DownloadAction says "Download"
@@ -1751,7 +1749,7 @@ func (msgs Messages) DownloadAction() string {
 //
 // Validation error when the download path is empty.
 func ErrDownloadPathEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathEmpty() })
+	return Catalog.Say("errDownloadPathEmpty", nil)
 }
 
 // ErrDownloadPathEmpty says "Path cannot be empty"
@@ -1767,7 +1765,7 @@ func (msgs Messages) ErrDownloadPathEmpty() string {
 //
 // Validation error when the download path is not absolute.
 func ErrDownloadPathAbsolute() string {
-	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathAbsolute() })
+	return Catalog.Say("errDownloadPathAbsolute", nil)
 }
 
 // ErrDownloadPathAbsolute says "Path must be absolute and start with /"
@@ -1783,7 +1781,7 @@ func (msgs Messages) ErrDownloadPathAbsolute() string {
 //
 // Validation error when the download path ends with a slash.
 func ErrDownloadPathTrailingSlash() string {
-	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathTrailingSlash() })
+	return Catalog.Say("errDownloadPathTrailingSlash", nil)
 }
 
 // ErrDownloadPathTrailingSlash says "Path cannot end with /"
@@ -1799,7 +1797,7 @@ func (msgs Messages) ErrDownloadPathTrailingSlash() string {
 //
 // Validation error when the download path or file name is invalid.
 func ErrDownloadPathInvalid() string {
-	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathInvalid() })
+	return Catalog.Say("errDownloadPathInvalid", nil)
 }
 
 // ErrDownloadPathInvalid says "Invalid path"
@@ -1815,7 +1813,7 @@ func (msgs Messages) ErrDownloadPathInvalid() string {
 //
 // Validation error when the download path exceeds the protocol limit.
 func ErrDownloadPathTooLong() string {
-	return i18n.Say(func(l string) string { return In(l).ErrDownloadPathTooLong() })
+	return Catalog.Say("errDownloadPathTooLong", nil)
 }
 
 // ErrDownloadPathTooLong says "Path is too long"
@@ -1831,7 +1829,7 @@ func (msgs Messages) ErrDownloadPathTooLong() string {
 //
 // Status shown when the server does not accept file transfer messages.
 func FileCopyUnsupported() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyUnsupported() })
+	return Catalog.Say("fileCopyUnsupported", nil)
 }
 
 // FileCopyUnsupported says "The Mac does not support file transfer (0x22)"
@@ -1848,7 +1846,7 @@ func (msgs Messages) FileCopyUnsupported() string {
 // Status shown when a later transfer is attempted after the session stopped
 // file transfers.
 func FileCopyDisabled() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyDisabled() })
+	return Catalog.Say("fileCopyDisabled", nil)
 }
 
 // FileCopyDisabled says "File transfer stopped. Reconnect to use it again"
@@ -1865,7 +1863,7 @@ func (msgs Messages) FileCopyDisabled() string {
 //
 // Error text when waiting for a file transfer response times out.
 func FileCopyTimeout() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyTimeout() })
+	return Catalog.Say("fileCopyTimeout", nil)
 }
 
 // FileCopyTimeout says "Timed out waiting for the Mac. File transfer stopped; reconnect to use it again"
@@ -1881,7 +1879,7 @@ func (msgs Messages) FileCopyTimeout() string {
 //
 // Upload progress status.
 func UploadProgress(name string, percent int) string {
-	return i18n.Say(func(l string) string { return In(l).UploadProgress(name, percent) })
+	return Catalog.Say("uploadProgress", map[string]any{"name": name, "percent": percent})
 }
 
 // UploadProgress says "Uploading {name}: {percent, number, ::group-off}%"
@@ -1898,7 +1896,7 @@ func (msgs Messages) UploadProgress(name string, percent int) string {
 // Upload success status showing the original and final names and target
 // directory.
 func UploadSuccess(original string, final string, dir string) string {
-	return i18n.Say(func(l string) string { return In(l).UploadSuccess(original, final, dir) })
+	return Catalog.Say("uploadSuccess", map[string]any{"original": original, "final": final, "dir": dir})
 }
 
 // UploadSuccess says "Uploaded {original} → {final} to {dir}"
@@ -1915,7 +1913,7 @@ func (msgs Messages) UploadSuccess(original string, final string, dir string) st
 //
 // Upload failure status.
 func UploadFailed(name string, error string) string {
-	return i18n.Say(func(l string) string { return In(l).UploadFailed(name, error) })
+	return Catalog.Say("uploadFailed", map[string]any{"name": name, "error": error})
 }
 
 // UploadFailed says "Upload failed: {name}: {error}"
@@ -1932,7 +1930,7 @@ func (msgs Messages) UploadFailed(name string, error string) string {
 // Status shown when a dropped or selected upload path is not a regular
 // file.
 func UploadNotRegular(path string) string {
-	return i18n.Say(func(l string) string { return In(l).UploadNotRegular(path) })
+	return Catalog.Say("uploadNotRegular", map[string]any{"path": path})
 }
 
 // UploadNotRegular says "Not a regular file: {path}"
@@ -1949,7 +1947,7 @@ func (msgs Messages) UploadNotRegular(path string) string {
 //
 // Reason shown when an upload file name is not allowed by the protocol.
 func InvalidFileName() string {
-	return i18n.Say(func(l string) string { return In(l).InvalidFileName() })
+	return Catalog.Say("invalidFileName", nil)
 }
 
 // InvalidFileName says "Invalid file name"
@@ -1965,7 +1963,7 @@ func (msgs Messages) InvalidFileName() string {
 //
 // Reason shown when an upload file exceeds the uint32 size limit.
 func FileTooLarge() string {
-	return i18n.Say(func(l string) string { return In(l).FileTooLarge() })
+	return Catalog.Say("fileTooLarge", nil)
 }
 
 // FileTooLarge says "File is larger than 4 GB"
@@ -1981,7 +1979,7 @@ func (msgs Messages) FileTooLarge() string {
 //
 // Download progress status.
 func DownloadProgress(name string, percent int) string {
-	return i18n.Say(func(l string) string { return In(l).DownloadProgress(name, percent) })
+	return Catalog.Say("downloadProgress", map[string]any{"name": name, "percent": percent})
 }
 
 // DownloadProgress says "Downloading {name}: {percent, number, ::group-off}%"
@@ -1997,7 +1995,7 @@ func (msgs Messages) DownloadProgress(name string, percent int) string {
 //
 // Download success status showing the local path.
 func DownloadSuccess(path string) string {
-	return i18n.Say(func(l string) string { return In(l).DownloadSuccess(path) })
+	return Catalog.Say("downloadSuccess", map[string]any{"path": path})
 }
 
 // DownloadSuccess says "Downloaded to {path}"
@@ -2013,7 +2011,7 @@ func (msgs Messages) DownloadSuccess(path string) string {
 //
 // Download failure status.
 func DownloadFailed(name string, error string) string {
-	return i18n.Say(func(l string) string { return In(l).DownloadFailed(name, error) })
+	return Catalog.Say("downloadFailed", map[string]any{"name": name, "error": error})
 }
 
 // DownloadFailed says "Download failed: {name}: {error}"
@@ -2029,7 +2027,7 @@ func (msgs Messages) DownloadFailed(name string, error string) string {
 //
 // Download error when no Stat message was received.
 func FileCopyNoStat() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyNoStat() })
+	return Catalog.Say("fileCopyNoStat", nil)
 }
 
 // FileCopyNoStat says "The Mac did not report the file size"
@@ -2045,7 +2043,7 @@ func (msgs Messages) FileCopyNoStat() string {
 //
 // Download error when the Stat message is malformed.
 func FileCopyBadStat() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyBadStat() })
+	return Catalog.Say("fileCopyBadStat", nil)
 }
 
 // FileCopyBadStat says "Invalid file size from the Mac"
@@ -2062,7 +2060,7 @@ func (msgs Messages) FileCopyBadStat() string {
 // Download error when the written byte count does not match the reported
 // size.
 func FileCopySizeMismatch(expected int, actual int) string {
-	return i18n.Say(func(l string) string { return In(l).FileCopySizeMismatch(expected, actual) })
+	return Catalog.Say("fileCopySizeMismatch", map[string]any{"expected": expected, "actual": actual})
 }
 
 // FileCopySizeMismatch says "Size mismatch: expected {expected, number, ::group-off} bytes, got {actual, number, ::group-off}"
@@ -2079,7 +2077,7 @@ func (msgs Messages) FileCopySizeMismatch(expected int, actual int) string {
 //
 // Download error when data chunks exceed the reported size.
 func FileCopySizeExceeded() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopySizeExceeded() })
+	return Catalog.Say("fileCopySizeExceeded", nil)
 }
 
 // FileCopySizeExceeded says "The Mac sent more data than its reported file size"
@@ -2095,7 +2093,7 @@ func (msgs Messages) FileCopySizeExceeded() string {
 //
 // Download error when writing to the local temporary file fails.
 func FileCopyWriteFailed(error string) string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyWriteFailed(error) })
+	return Catalog.Say("fileCopyWriteFailed", map[string]any{"error": error})
 }
 
 // FileCopyWriteFailed says "Failed to write local file: {error}"
@@ -2111,7 +2109,7 @@ func (msgs Messages) FileCopyWriteFailed(error string) string {
 //
 // Download error when the End message carries a non-zero argument.
 func FileCopyEndError(arg int) string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyEndError(arg) })
+	return Catalog.Say("fileCopyEndError", map[string]any{"arg": arg})
 }
 
 // FileCopyEndError says "The Mac reported a transfer error (status {arg, number, ::group-off})"
@@ -2127,7 +2125,7 @@ func (msgs Messages) FileCopyEndError(arg int) string {
 //
 // File transfer error carrying the error code from a status message.
 func FileCopyStatusError(code int) string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyStatusError(code) })
+	return Catalog.Say("fileCopyStatusError", map[string]any{"code": code})
 }
 
 // FileCopyStatusError says "The Mac returned error code {code, number, ::group-off}"
@@ -2143,7 +2141,7 @@ func (msgs Messages) FileCopyStatusError(code int) string {
 //
 // File transfer error when the status message payload is malformed.
 func FileCopyInvalidStatus() string {
-	return i18n.Say(func(l string) string { return In(l).FileCopyInvalidStatus() })
+	return Catalog.Say("fileCopyInvalidStatus", nil)
 }
 
 // FileCopyInvalidStatus says "The Mac returned an invalid transfer status"
@@ -2159,7 +2157,7 @@ func (msgs Messages) FileCopyInvalidStatus() string {
 //
 // Status shown when opening the native upload file picker fails.
 func FileOpenDialogFailed(error string) string {
-	return i18n.Say(func(l string) string { return In(l).FileOpenDialogFailed(error) })
+	return Catalog.Say("fileOpenDialogFailed", map[string]any{"error": error})
 }
 
 // FileOpenDialogFailed says "File dialog failed: {error}"
@@ -2175,7 +2173,7 @@ func (msgs Messages) FileOpenDialogFailed(error string) string {
 //
 // Button on a saved device card that opens file transfer
 func TransferFiles() string {
-	return i18n.Say(func(l string) string { return In(l).TransferFiles() })
+	return Catalog.Say("transferFiles", nil)
 }
 
 // TransferFiles says "Transfer files"
@@ -2192,7 +2190,7 @@ func (msgs Messages) TransferFiles() string {
 // Home message when an existing file transfer prevents starting another
 // connection
 func HomeTransferBusy() string {
-	return i18n.Say(func(l string) string { return In(l).HomeTransferBusy() })
+	return Catalog.Say("homeTransferBusy", nil)
 }
 
 // HomeTransferBusy says "Close the current file transfer before connecting to a device."
@@ -2209,7 +2207,7 @@ func (msgs Messages) HomeTransferBusy() string {
 //
 // Title of the file transfer progress dialog.
 func FileTransferTitle() string {
-	return i18n.Say(func(l string) string { return In(l).FileTransferTitle() })
+	return Catalog.Say("fileTransferTitle", nil)
 }
 
 // FileTransferTitle says "File transfer"
@@ -2225,7 +2223,7 @@ func (msgs Messages) FileTransferTitle() string {
 //
 // Save location shown in the file transfer dialog.
 func SaveLocation(path string) string {
-	return i18n.Say(func(l string) string { return In(l).SaveLocation(path) })
+	return Catalog.Say("saveLocation", map[string]any{"path": path})
 }
 
 // SaveLocation says "Save location: {path}"
@@ -2241,7 +2239,7 @@ func (msgs Messages) SaveLocation(path string) string {
 //
 // Accessible label of the file transfer progress bar.
 func TransferProgressLabel() string {
-	return i18n.Say(func(l string) string { return In(l).TransferProgressLabel() })
+	return Catalog.Say("transferProgressLabel", nil)
 }
 
 // TransferProgressLabel says "Transfer progress"
@@ -2257,7 +2255,7 @@ func (msgs Messages) TransferProgressLabel() string {
 //
 // Status shown while an upload is in progress.
 func UploadInProgress() string {
-	return i18n.Say(func(l string) string { return In(l).UploadInProgress() })
+	return Catalog.Say("uploadInProgress", nil)
 }
 
 // UploadInProgress says "Uploading…"
@@ -2273,7 +2271,7 @@ func (msgs Messages) UploadInProgress() string {
 //
 // Status shown while a download is in progress.
 func DownloadInProgress() string {
-	return i18n.Say(func(l string) string { return In(l).DownloadInProgress() })
+	return Catalog.Say("downloadInProgress", nil)
 }
 
 // DownloadInProgress says "Downloading…"
@@ -2290,7 +2288,7 @@ func (msgs Messages) DownloadInProgress() string {
 // Status shown after the upload data is sent and the app waits for the
 // Mac's confirmation.
 func UploadWaitingConfirm() string {
-	return i18n.Say(func(l string) string { return In(l).UploadWaitingConfirm() })
+	return Catalog.Say("uploadWaitingConfirm", nil)
 }
 
 // UploadWaitingConfirm says "Waiting for the Mac to confirm…"
@@ -2305,7 +2303,7 @@ func (msgs Messages) UploadWaitingConfirm() string {
 // InSession says "Connected"
 // in the language the app shows.
 func InSession() string {
-	return i18n.Say(func(l string) string { return In(l).InSession() })
+	return Catalog.Say("inSession", nil)
 }
 
 // InSession says "Connected"
@@ -2317,7 +2315,7 @@ func (msgs Messages) InSession() string {
 // DisconnectAndQuit says "Disconnect and quit"
 // in the language the app shows.
 func DisconnectAndQuit() string {
-	return i18n.Say(func(l string) string { return In(l).DisconnectAndQuit() })
+	return Catalog.Say("disconnectAndQuit", nil)
 }
 
 // DisconnectAndQuit says "Disconnect and quit"
@@ -2329,7 +2327,7 @@ func (msgs Messages) DisconnectAndQuit() string {
 // ConfirmQuitSessions says "Disconnect {count} session(s) and quit?"
 // in the language the app shows.
 func ConfirmQuitSessions(count int) string {
-	return i18n.Say(func(l string) string { return In(l).ConfirmQuitSessions(count) })
+	return Catalog.Say("confirmQuitSessions", map[string]any{"count": count})
 }
 
 // ConfirmQuitSessions says "Disconnect {count} session(s) and quit?"
