@@ -222,7 +222,7 @@
   "@qualityAdaptiveTip": {
     "description": "Tooltip of the Adaptive quality option."
   },
-  "qualityHighPerformanceTip": "Uses macOS High Performance screen sharing: the Mac streams H.264 video over UDP to a virtual display it creates. Audio is streamed too. Resolution can be set.",
+  "qualityHighPerformanceTip": "Uses macOS High Performance screen sharing: the Mac streams H.264 or HEVC video over UDP to a virtual display it creates. Audio is streamed too. Resolution can be set.",
   "@qualityHighPerformanceTip": {
     "description": "Tooltip of the High performance quality option."
   },
@@ -257,6 +257,18 @@
   "resolution": "Resolution",
   "@resolution": {
     "description": "Resolution menu."
+  },
+  "codec": "Codec",
+  "@codec": {
+    "description": "Label of the video codec choice in the device dialog (High performance only)."
+  },
+  "codecH264Tip": "Hardware decoding on the GPU, low CPU use. Chroma 4:2:0, so text edges show slight color fringing, and the bandwidth is higher.",
+  "@codecH264Tip": {
+    "description": "Tooltip of the H.264 codec option."
+  },
+  "codecHEVCTip": "4:4:4 quality: sharper text and lower bandwidth. Most GPUs cannot decode 4:4:4 in hardware, so the CPU decodes it in software and CPU use is higher.",
+  "@codecHEVCTip": {
+    "description": "Tooltip of the HEVC codec option."
   },
   "menuView": "View",
   "@menuView": {
@@ -434,10 +446,14 @@
       }
     }
   },
-  "diagMain": "HP: {stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::group-off}/answer {answers, number, ::group-off} · video packets {video, number, ::group-off} (other {foreign, number, ::group-off}, auth failed {authFail, number, ::group-off}, RTP {rtp, number, ::group-off}) · audio packets {audio, number, ::group-off} (RTP {audioRtp, number, ::group-off}, auth failed {audioAuthFail, number, ::group-off}) · sound {frames, number, ::group-off}/{audioErrs, number, ::group-off}/{audioLost, number, ::group-off} buffer {bufMs, number, ::group-off}ms · frames {units, number, ::group-off} · lost {lost, number, ::group-off} · overflow {overflow, number, ::group-off} · decode {calls, number, ::group-off}/{images, number, ::group-off}/{errs, number, ::group-off}",
+  "diagMain": "HP: {codec}{stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::group-off}/answer {answers, number, ::group-off} · video packets {video, number, ::group-off} (other {foreign, number, ::group-off}, auth failed {authFail, number, ::group-off}, RTP {rtp, number, ::group-off}) · audio packets {audio, number, ::group-off} (RTP {audioRtp, number, ::group-off}, auth failed {audioAuthFail, number, ::group-off}) · sound {frames, number, ::group-off}/{audioErrs, number, ::group-off}/{audioLost, number, ::group-off} buffer {bufMs, number, ::group-off}ms · frames {units, number, ::group-off} · lost {lost, number, ::group-off} · overflow {overflow, number, ::group-off} · decode {calls, number, ::group-off}/{images, number, ::group-off}/{errs, number, ::group-off}",
   "@diagMain": {
     "description": "High-performance session diagnostics line.",
     "placeholders": {
+      "codec": {
+        "type": "String",
+        "example": "H.264 · "
+      },
       "stage": {
         "type": "String",
         "example": "waiting"

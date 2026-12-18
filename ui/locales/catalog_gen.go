@@ -862,7 +862,7 @@ func (msgs Messages) QualityAdaptiveTip() string {
 	return Catalog.Format(msgs.locale, "qualityAdaptiveTip", nil)
 }
 
-// QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 video over UDP to a virtual display it creates. Aud…"
+// QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 or HEVC video over UDP to a virtual display it crea…"
 // in the language the app shows.
 //
 // Tooltip of the High performance quality option.
@@ -870,7 +870,7 @@ func QualityHighPerformanceTip() string {
 	return i18n.Say(func(l string) string { return In(l).QualityHighPerformanceTip() })
 }
 
-// QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 video over UDP to a virtual display it creates. Aud…"
+// QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 or HEVC video over UDP to a virtual display it crea…"
 // in the language of msgs.
 //
 // Tooltip of the High performance quality option.
@@ -1004,6 +1004,56 @@ func Resolution() string {
 // Resolution menu.
 func (msgs Messages) Resolution() string {
 	return Catalog.Format(msgs.locale, "resolution", nil)
+}
+
+// Codec says "Codec"
+// in the language the app shows.
+//
+// Label of the video codec choice in the device dialog (High performance
+// only).
+func Codec() string {
+	return i18n.Say(func(l string) string { return In(l).Codec() })
+}
+
+// Codec says "Codec"
+// in the language of msgs.
+//
+// Label of the video codec choice in the device dialog (High performance
+// only).
+func (msgs Messages) Codec() string {
+	return Catalog.Format(msgs.locale, "codec", nil)
+}
+
+// CodecH264Tip says "Hardware decoding on the GPU, low CPU use. Chroma 4:2:0, so text edges show slight color fringing, and the bandwidth …"
+// in the language the app shows.
+//
+// Tooltip of the H.264 codec option.
+func CodecH264Tip() string {
+	return i18n.Say(func(l string) string { return In(l).CodecH264Tip() })
+}
+
+// CodecH264Tip says "Hardware decoding on the GPU, low CPU use. Chroma 4:2:0, so text edges show slight color fringing, and the bandwidth …"
+// in the language of msgs.
+//
+// Tooltip of the H.264 codec option.
+func (msgs Messages) CodecH264Tip() string {
+	return Catalog.Format(msgs.locale, "codecH264Tip", nil)
+}
+
+// CodecHEVCTip says "4:4:4 quality: sharper text and lower bandwidth. Most GPUs cannot decode 4:4:4 in hardware, so the CPU decodes it in …"
+// in the language the app shows.
+//
+// Tooltip of the HEVC codec option.
+func CodecHEVCTip() string {
+	return i18n.Say(func(l string) string { return In(l).CodecHEVCTip() })
+}
+
+// CodecHEVCTip says "4:4:4 quality: sharper text and lower bandwidth. Most GPUs cannot decode 4:4:4 in hardware, so the CPU decodes it in …"
+// in the language of msgs.
+//
+// Tooltip of the HEVC codec option.
+func (msgs Messages) CodecHEVCTip() string {
+	return Catalog.Format(msgs.locale, "codecHEVCTip", nil)
 }
 
 // MenuView says "View"
@@ -1454,22 +1504,22 @@ func (msgs Messages) DiagResizes(n int) string {
 	return Catalog.Format(msgs.locale, "diagResizes", map[string]any{"n": n})
 }
 
-// DiagMain says "HP: {stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::group-of…"
+// DiagMain says "HP: {codec}{stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::g…"
 // in the language the app shows.
 //
 // High-performance session diagnostics line.
-func DiagMain(stage string, w int, h int, resize string, offers int, answers int, video int, foreign int, authFail int, rtp int, audio int, audioRtp int, audioAuthFail int, frames int, audioErrs int, audioLost int, bufMs int, units int, lost int, overflow int, calls int, images int, errs int) string {
+func DiagMain(codec string, stage string, w int, h int, resize string, offers int, answers int, video int, foreign int, authFail int, rtp int, audio int, audioRtp int, audioAuthFail int, frames int, audioErrs int, audioLost int, bufMs int, units int, lost int, overflow int, calls int, images int, errs int) string {
 	return i18n.Say(func(l string) string {
-		return In(l).DiagMain(stage, w, h, resize, offers, answers, video, foreign, authFail, rtp, audio, audioRtp, audioAuthFail, frames, audioErrs, audioLost, bufMs, units, lost, overflow, calls, images, errs)
+		return In(l).DiagMain(codec, stage, w, h, resize, offers, answers, video, foreign, authFail, rtp, audio, audioRtp, audioAuthFail, frames, audioErrs, audioLost, bufMs, units, lost, overflow, calls, images, errs)
 	})
 }
 
-// DiagMain says "HP: {stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::group-of…"
+// DiagMain says "HP: {codec}{stage} · Layout {w, number, ::group-off}×{h, number, ::group-off}{resize} · offer {offers, number, ::g…"
 // in the language of msgs.
 //
 // High-performance session diagnostics line.
-func (msgs Messages) DiagMain(stage string, w int, h int, resize string, offers int, answers int, video int, foreign int, authFail int, rtp int, audio int, audioRtp int, audioAuthFail int, frames int, audioErrs int, audioLost int, bufMs int, units int, lost int, overflow int, calls int, images int, errs int) string {
-	return Catalog.Format(msgs.locale, "diagMain", map[string]any{"stage": stage, "w": w, "h": h, "resize": resize, "offers": offers, "answers": answers, "video": video, "foreign": foreign, "authFail": authFail, "rtp": rtp, "audio": audio, "audioRtp": audioRtp, "audioAuthFail": audioAuthFail, "frames": frames, "audioErrs": audioErrs, "audioLost": audioLost, "bufMs": bufMs, "units": units, "lost": lost, "overflow": overflow, "calls": calls, "images": images, "errs": errs})
+func (msgs Messages) DiagMain(codec string, stage string, w int, h int, resize string, offers int, answers int, video int, foreign int, authFail int, rtp int, audio int, audioRtp int, audioAuthFail int, frames int, audioErrs int, audioLost int, bufMs int, units int, lost int, overflow int, calls int, images int, errs int) string {
+	return Catalog.Format(msgs.locale, "diagMain", map[string]any{"codec": codec, "stage": stage, "w": w, "h": h, "resize": resize, "offers": offers, "answers": answers, "video": video, "foreign": foreign, "authFail": authFail, "rtp": rtp, "audio": audio, "audioRtp": audioRtp, "audioAuthFail": audioAuthFail, "frames": frames, "audioErrs": audioErrs, "audioLost": audioLost, "bufMs": bufMs, "units": units, "lost": lost, "overflow": overflow, "calls": calls, "images": images, "errs": errs})
 }
 
 // DiagError says "Error: {error}"

@@ -15,7 +15,7 @@ When connecting, pick one of the following four modes under "Quality":
 - **Lossless** (default): standard mode over TCP 5900, with lossless zlib encoding of the screen.
 - **Adaptive**: standard mode, with Apple's lossy 0x3f3 tile encoding for lower bandwidth.
 - **Virtual display** (experimental): Adaptive on a virtual display the Mac creates, so the remote resolution can follow the window size or be fixed. The Mac's physical screens are hidden during the session. Requires a Mac that supports virtual displays (Apple Silicon); unofficial combination, tested only by zDesk on macOS 26.
-- **High performance** (experimental): the Mac pushes H.264 video and AAC-ELD audio over UDP/SRTP.
+- **High performance** (experimental): the Mac pushes H.264 or HEVC video and AAC-ELD audio over UDP/SRTP. The codec is chosen in the device settings: H.264 is 4:2:0 and hardware-decoded; HEVC is 4:4:4, with sharper text and less bandwidth, but most GPUs cannot decode 4:4:4, so it falls back to CPU decoding.
   - Video uses D3D11VA hardware decoding by default and falls back to software decoding when hardware decoding is unavailable.
   - Audio is supported and played through waveOut.
   - The remote resolution can follow the window size or be fixed.
@@ -33,7 +33,7 @@ Both modes support:
 - Modifier key presets: switch between PC keys and Mac keys. Input settings and key presets are saved.
 - System key forwarding: optionally send Win, Alt+Tab, Alt+Esc, Ctrl+Esc, and Alt+Space to the Mac. This uses a low-level keyboard hook and is off by default. Ctrl+Alt+Del cannot be intercepted.
 - Status bar: can show frame rate, latency, network speed, duration, and memory.
-- Device management: keeps a device list with search. When "Save password" is checked, the password is stored in Windows Credential Manager and not written to the configuration file. Quality, scale, and the resolution for high performance and virtual display are remembered per device. Hovering over a quality option in the device settings shows what the mode does.
+- Device management: keeps a device list with search. When "Save password" is checked, the password is stored in Windows Credential Manager and not written to the configuration file. Quality, scale, the high performance codec, and the resolution for high performance and virtual display are remembered per device. Hovering over a quality option in the device settings shows what the mode does.
 - Multiple languages: the UI supports English, Simplified Chinese, and Traditional Chinese. Switch in "Settings" on the main screen; the default follows the system.
 
 ## Requirements
@@ -109,7 +109,7 @@ internal/         protocol and session implementation (does not depend on mygo)
   record/         AES-128-CBC record layer
   session/        session flow
   mvs/            Adaptive (0x3f3) tile decoding
-  hpmedia/        high performance mode: offer/answer, SRTP, H.264 depacketizing
+  hpmedia/        high performance mode: offer/answer, SRTP, H.264 and HEVC depacketizing
   hpstream/       high performance mode: UDP send and receive
   frames/         hands frames over between the read goroutine and the UI thread
   audioout/       audio output
@@ -117,11 +117,11 @@ internal/         protocol and session implementation (does not depend on mygo)
   profiles/       device profile persistence
   winhook/        Windows low-level keyboard hook
   tcpinfo/        read TCP latency
-decode/           decode H.264 and AAC through FFmpeg
+decode/           decode H.264, HEVC and AAC through FFmpeg
 tools/            standalone command-line tools
   ardprobe/       protocol probe: list auth types, sign in, save the first frame
   ffmpeg/         FFmpeg self-build script
-  h264png/        decode a given frame of an H.264 stream to PNG offline
+  h264png/        decode a given frame of an H.264 or HEVC stream to PNG offline
   aacstat/        offline statistics of the decoding result of an audio dump
   genicon/        generate the application icon
 resources/        resources packaged with the application

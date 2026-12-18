@@ -209,6 +209,8 @@ type Options struct {
 	Adaptive bool
 	// HighPerformance 为真时协商高性能模式（SetDisplayConfiguration + 1010 编码），与 Adaptive 互斥。
 	HighPerformance bool
+	// HEVC 为真时高性能媒体流选用 HEVC；默认使用 H.264。
+	HEVC bool
 	// VirtualDisplay 为真时在标准（Adaptive）会话开头先发 SetDisplayConfiguration（0x1d）建一块虚拟显示器，
 	// 之后可用 SendDisplayConfiguration 改分辨率。画面仍走 RFB 帧缓冲，与 HighPerformance 互斥，调用方应同时设置 Adaptive。
 	VirtualDisplay bool

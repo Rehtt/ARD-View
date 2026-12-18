@@ -254,6 +254,7 @@ func DialWith(ctx context.Context, host string, port int, user, password string,
 		if c.stream, err = hpstream.New(hpstream.Config{
 			Remote: ip, SendMedia: sess.SendMediaConfiguration, SendDisplay: sess.SendDisplayConfiguration,
 			ResizeWidth: hpResizeWidth, ResizeHeight: hpResizeHeight,
+			HEVC: opts.HEVC,
 		}); err != nil {
 			_ = conn.Close()
 			return nil, err

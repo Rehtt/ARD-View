@@ -15,7 +15,7 @@ ARD Viewer 是运行在 Windows 上的 Apple 屏幕共享客户端。它连接�
 - **无损**（默认）：标准模式，走 TCP 5900，画面用 zlib 无损编码。
 - **Adaptive**：标准模式，画面用 Apple 的 0x3f3 有损瓦片编码，带宽更低。
 - **虚拟显示器**（实验性）：Adaptive 画面跑在 Mac 新建的虚拟显示器上，远程分辨率可以跟随窗口大小，也可以固定。会话期间 Mac 的物理屏会被隐藏。需要 Mac 支持虚拟显示器（Apple Silicon）；这是非官方组合，只有 zDesk 在 macOS 26 上测过。
-- **高性能**（实验性）：Mac 通过 UDP/SRTP 推送 H.264 视频和 AAC-ELD 音频。
+- **高性能**（实验性）：Mac 通过 UDP/SRTP 推送 H.264 或 HEVC 视频和 AAC-ELD 音频。编码在设备配置里选：H.264 是 4:2:0，显卡硬解；HEVC 是 4:4:4，文字更清楚、带宽更小，但多数显卡不能硬解 4:4:4，会用 CPU 软解。
   - 视频默认用 D3D11VA 硬解，硬解不可用时回落到软解。
   - 有声音，用 waveOut 播放。
   - 远程分辨率可以跟随窗口大小，也可以固定。
@@ -33,7 +33,7 @@ ARD Viewer 是运行在 Windows 上的 Apple 屏幕共享客户端。它连接�
 - 修饰键预设：可在 PC 键位和 Mac 键位之间切换。输入设置和键位预设会保存。
 - 系统键转发：可选把 Win、Alt+Tab、Alt+Esc、Ctrl+Esc、Alt+Space 发给 Mac。这一功能用低级键盘钩子实现，默认关闭。Ctrl+Alt+Del 无法拦截。
 - 状态栏：可显示帧率、延迟、网速、时长和内存。
-- 设备管理：保存设备列表，支持搜索。勾选"保存密码"后，密码存入 Windows 凭据管理器，不写入配置文件。每台设备单独记住画质、缩放，以及高性能和虚拟显示器的分辨率。设备配置里画质选项悬停时显示各模式说明。
+- 设备管理：保存设备列表，支持搜索。勾选"保存密码"后，密码存入 Windows 凭据管理器，不写入配置文件。每台设备单独记住画质、缩放，高性能的编码，以及高性能和虚拟显示器的分辨率。设备配置里画质选项悬停时显示各模式说明。
 - 多语言：界面支持英语、简体中文、繁体中文，可在主界面“设置”中切换，默认跟随系统。
 
 ## 使用前提
@@ -109,7 +109,7 @@ internal/         协议与会话实现（不依赖 mygo）
   record/         AES-128-CBC 记录层
   session/        会话流程
   mvs/            Adaptive（0x3f3）瓦片解码
-  hpmedia/        高性能模式：offer/应答、SRTP、H.264 解包
+  hpmedia/        高性能模式：offer/应答、SRTP、H.264 和 HEVC 解包
   hpstream/       高性能模式：UDP 收发
   frames/         读 goroutine 与 UI 线程之间交接画面帧
   audioout/       音频输出
@@ -117,11 +117,11 @@ internal/         协议与会话实现（不依赖 mygo）
   profiles/       设备配置持久化
   winhook/        Windows 低级键盘钩子
   tcpinfo/        读取 TCP 延迟
-decode/           通过 FFmpeg 解码 H.264 与 AAC
+decode/           通过 FFmpeg 解码 H.264、HEVC 与 AAC
 tools/            独立命令行工具
   ardprobe/       协议探测：列出认证类型、登录、保存首帧
   ffmpeg/         FFmpeg 自编译脚本
-  h264png/        离线把 H.264 码流的指定帧解成 PNG
+  h264png/        离线把 H.264 或 HEVC 码流的指定帧解成 PNG
   aacstat/        离线统计音频 dump 的解码结果
   genicon/        生成应用图标
 resources/        随应用打包的资源

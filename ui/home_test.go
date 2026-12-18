@@ -272,6 +272,7 @@ type dialCall struct {
 	hp                    bool
 	noFramebufferRequests bool
 	virtual               bool
+	hevc                  bool
 }
 
 // testPW 是测试用的假密码。
@@ -401,7 +402,7 @@ func setupWith(t *testing.T, st *fakeStore) (tt *appTester, dialed chan dialCall
 	dialed = make(chan dialCall, 4)
 	reply = make(chan func() (Remote, error), 4)
 	dial := func(_ context.Context, host string, port int, user, password string, opts session.Options) (Remote, error) {
-		dialed <- dialCall{host, user, password, port, opts.Adaptive, opts.HighPerformance, opts.NoFramebufferRequests, opts.VirtualDisplay}
+		dialed <- dialCall{host, user, password, port, opts.Adaptive, opts.HighPerformance, opts.NoFramebufferRequests, opts.VirtualDisplay, opts.HEVC}
 		return (<-reply)()
 	}
 	oldMem := memoryUsage
@@ -585,7 +586,7 @@ func hasPrefix(tt *appTester, prefix string) bool {
 func TestConnectShowsSession(t *testing.T) {
 	tt, dialed, reply := setup(t)
 	_, got := connectCard(t, tt, dialed, reply, "mac.local")
-	if got != (dialCall{"mac.local", "alice", testPW, 5900, false, false, false, false}) {
+	if got != (dialCall{"mac.local", "alice", testPW, 5900, false, false, false, false, false}) {
 		t.Fatalf("拨号参数 %+v", got)
 	}
 	if !tt.HasText("mac.local") {
@@ -2257,7 +2258,7 @@ func TestAskPasswordSaveAfterSuccess(t *testing.T) {
 	if err := tt.Click("连接"); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitDial(t, tt, dialed); got != (dialCall{"b.local", "carol", "typed-pw", 5900, false, false, false, false}) {
+	if got := waitDial(t, tt, dialed); got != (dialCall{"b.local", "carol", "typed-pw", 5900, false, false, false, false, false}) {
 		t.Fatalf("拨号参数 %+v", got)
 	}
 	until(t, tt, "会话视图", func() bool { return tt.HasExactText("断开") })

@@ -2,8 +2,10 @@ package hpstream
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -48,6 +50,7 @@ type fakeMac struct {
 	ts    uint32
 	audio uint16
 	video uint16
+	pt    uint8 // RTP 负载类型；0 表示 H.264 的 123
 }
 
 type harness struct {
@@ -63,8 +66,14 @@ type harness struct {
 
 func newHarness(t *testing.T, resize ...[2]int) *harness {
 	t.Helper()
+	return newHarnessCodec(t, false, resize...)
+}
+
+// newHarnessCodec 同 newHarness，hevc 为真时会话选用 HEVC，Mac 端发包用 PT 100。
+func newHarnessCodec(t *testing.T, hevc bool, resize ...[2]int) *harness {
+	t.Helper()
 	h := &harness{}
-	cfg := Config{Remote: netip.MustParseAddr("127.0.0.1"), SendMedia: func(msg []byte) error {
+	cfg := Config{HEVC: hevc, Remote: netip.MustParseAddr("127.0.0.1"), SendMedia: func(msg []byte) error {
 		if len(msg) == 0 || msg[0] != 0x1c {
 			t.Error("0x1c 消息不符")
 		}
@@ -112,6 +121,9 @@ func newHarness(t *testing.T, resize ...[2]int) *harness {
 	h.mac = &fakeMac{t: t, conn: conn, enc: enc, out: out, ssrc: 0xcafebabe, seq: 100,
 		audio: freeUDPPort(t), video: freeUDPPort(t)}
 	h.mac.to = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(h.mac.video)}
+	if hevc {
+		h.mac.pt = 100
+	}
 	if h.wire, err = hpmedia.NewReceiver(vk.ViewerToServer); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +157,11 @@ func (m *fakeMac) frame(idr bool, tag byte) {
 func (m *fakeMac) packet(payload []byte, seq uint16) {
 	m.t.Helper()
 	m.ts += 3000
-	hdr := &rtp.Header{Version: 2, Marker: true, PayloadType: 123, SequenceNumber: seq, Timestamp: m.ts, SSRC: m.ssrc}
+	pt := m.pt
+	if pt == 0 {
+		pt = 123
+	}
+	hdr := &rtp.Header{Version: 2, Marker: true, PayloadType: pt, SequenceNumber: seq, Timestamp: m.ts, SSRC: m.ssrc}
 	raw, err := hdr.Marshal()
 	if err != nil {
 		m.t.Fatal(err)
@@ -225,6 +241,111 @@ func TestLoopbackVideoAndRTCP(t *testing.T) {
 	}
 	if st := h.s.Stats(); st.RTP != 1 || st.Bytes == 0 {
 		t.Fatalf("计数不符：%+v", st)
+	}
+}
+
+// offerMentionsHEVC 解出 0x1c 里 zlib 压缩的媒体 blob，看有没有 HEVC 编码项（特征串 POSE:4 只出现在 HEVC 项里）。
+func offerMentionsHEVC(t *testing.T, msg []byte) bool {
+	t.Helper()
+	for i := 0; i+1 < len(msg); i++ {
+		if msg[i] != 0x78 {
+			continue
+		}
+		zr, err := zlib.NewReader(bytes.NewReader(msg[i:]))
+		if err != nil {
+			continue
+		}
+		blob, err := io.ReadAll(zr)
+		if err == nil && bytes.Contains(blob, []byte("FLS;")) {
+			return bytes.Contains(blob, []byte("POSE:4"))
+		}
+	}
+	t.Fatal("0x1c 里没找到媒体 blob")
+	return false
+}
+
+func TestOfferCodec(t *testing.T) {
+	for _, hevc := range []bool{false, true} {
+		h := newHarnessCodec(t, hevc)
+		h.begin()
+		h.mu.Lock()
+		msg := h.offers[0]
+		h.mu.Unlock()
+		if got := offerMentionsHEVC(t, msg); got != hevc {
+			t.Errorf("hevc=%v：offer 含 PT 100 为 %v", hevc, got)
+		}
+		want := "H.264"
+		if hevc {
+			want = "HEVC"
+		}
+		if c := h.s.Stats().Codec; c != want {
+			t.Errorf("hevc=%v：Stats.Codec = %q", hevc, c)
+		}
+	}
+}
+
+// HEVC 会话：PT 100 的单 NAL 包和分片包都能交出访问单元，等待关键帧时只认 IRAP。
+func TestHEVCVideo(t *testing.T) {
+	hevcIDR := []byte{0x26, 0x01, 0xaf, 0x08, 0x40, 0x00, 0x7c, 0x31, 0x55, 0x90} // IDR_W_RADL
+	hevcTrail := []byte{0x02, 0x01, 0xd0, 0x0b, 0x27, 0x4f, 0x92}                 // TRAIL_R
+	h := newHarnessCodec(t, true)
+	h.begin()
+	h.mac.packet(hevcIDR, h.mac.seq)
+	h.mac.seq++
+	if u := recvUnit(t, h.s); len(u) != 1 || !bytes.Equal(u[0], hevcIDR) {
+		t.Fatalf("IDR 访问单元不符：%x", u)
+	}
+	// 分片包（FU，类型 49）：S 包带起始位，E 包带结束位；重组后头部还原成 TRAIL_R。
+	fu := func(flags byte, body []byte) []byte {
+		return append([]byte{49 << 1, 0x01, flags | 1}, body...)
+	}
+	h.mac.ts += 3000
+	hdr := func(marker bool) *rtp.Header {
+		return &rtp.Header{Version: 2, Marker: marker, PayloadType: 100, SequenceNumber: h.mac.seq, Timestamp: h.mac.ts, SSRC: h.mac.ssrc}
+	}
+	send := func(marker bool, payload []byte) {
+		raw, err := hdr(marker).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkt, err := h.mac.enc.EncryptRTP(nil, append(raw, payload...), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.mac.out.WriteToUDP(pkt, h.mac.to); err != nil {
+			t.Fatal(err)
+		}
+		h.mac.seq++
+	}
+	send(false, fu(0x80, hevcTrail[2:4]))
+	send(true, fu(0x40, hevcTrail[4:]))
+	if u := recvUnit(t, h.s); len(u) != 1 || !bytes.Equal(u[0], hevcTrail) {
+		t.Fatalf("分片访问单元不符：%x", u)
+	}
+	if st := h.s.Stats(); st.Units != 2 {
+		t.Fatalf("Units = %d", st.Units)
+	}
+}
+
+func TestHasKeyframe(t *testing.T) {
+	h264IDR, h264P := []byte{0x65, 1}, []byte{0x41, 1}
+	hevcIDR, hevcCRA, hevcTrail := []byte{0x26, 1, 0}, []byte{0x2a, 1, 0}, []byte{0x02, 1, 0}
+	for _, c := range []struct {
+		name string
+		unit hpmedia.AccessUnit
+		hevc bool
+		want bool
+	}{
+		{"H.264 IDR", hpmedia.AccessUnit{h264IDR}, false, true},
+		{"H.264 P", hpmedia.AccessUnit{h264P}, false, false},
+		{"HEVC IDR", hpmedia.AccessUnit{hevcIDR}, true, true},
+		{"HEVC CRA", hpmedia.AccessUnit{hevcTrail, hevcCRA}, true, true},
+		{"HEVC TRAIL", hpmedia.AccessUnit{hevcTrail}, true, false},
+		{"HEVC 不按 H.264 判", hpmedia.AccessUnit{h264IDR}, true, false},
+	} {
+		if got := hasKeyframe(c.unit, c.hevc); got != c.want {
+			t.Errorf("%s：得到 %v", c.name, got)
+		}
 	}
 }
 

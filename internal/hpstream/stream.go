@@ -1,5 +1,5 @@
 // Package hpstream 是高性能模式会话的媒体部分：协商状态机、两条 UDP 腿、
-// RTCP 保活和 H.264 拆包。流程与 tools/ardprobe 在真机上验证过的一致。
+// RTCP 保活和视频拆包。流程与 tools/ardprobe 在真机上验证过的一致。
 //
 // 本包不依赖 mygo，不打印也不记录密钥、0x1c 消息或码流内容。
 package hpstream
@@ -37,9 +37,16 @@ type AudioUnit struct {
 // nalIDR 是 H.264 IDR 切片的 NAL 类型。
 const nalIDR = 5
 
+// HEVC IRAP 切片可用于关键帧恢复。
+const (
+	hevcIRAPFirst = 16
+	hevcIRAPLast  = 23
+)
+
 // Stats 是只读计数。
 type Stats struct {
 	Stage          string // 协商进度：等待布局、等待端口、已发 offer、已应答
+	Codec          string // 会话选择的视频编码：H.264 或 HEVC
 	Offered        bool   // offer 已成功发出
 	Datagrams      uint64 // 视频腿收到的数据报数（过滤来源地址之前）
 	Foreign        uint64 // 视频腿来自其他地址的数据报数
@@ -67,6 +74,7 @@ type Config struct {
 	Remote      netip.Addr
 	SendMedia   func([]byte) error // 发 0x1c
 	SendDisplay func([]byte) error // 发 0x1d；为 nil 时不降分辨率
+	HEVC        bool               // 为真时选用 HEVC；零值使用 H.264
 	// 首个应答后请求的显示尺寸（像素，1x）；0 表示不请求。
 	ResizeWidth, ResizeHeight int
 }
@@ -163,7 +171,11 @@ func (s *Stream) advance(st int32) {
 
 // New 生成 offer 的密钥和 SSRC。cfg.Remote 是 Mac 的 IPv4 地址。不绑定端口。
 func New(cfg Config) (*Stream, error) {
-	offers, err := hpmedia.NewOffers(hpmedia.H264, 1, rand.Reader)
+	codec := hpmedia.H264
+	if cfg.HEVC {
+		codec = hpmedia.HEVC
+	}
+	offers, err := hpmedia.NewOffers(codec, 1, rand.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -190,8 +202,12 @@ func (s *Stream) RequestKeyframe() {
 
 // Stats 返回当前计数。
 func (s *Stream) Stats() Stats {
+	codec := "H.264"
+	if s.cfg.HEVC {
+		codec = "HEVC"
+	}
 	return Stats{
-		Stage: stageNames[s.stage.Load()], Offered: s.offerSent.Load(),
+		Stage: stageNames[s.stage.Load()], Codec: codec, Offered: s.offerSent.Load(),
 		Datagrams: s.datagrams.Load(), Foreign: s.foreign.Load(), AuthFail: s.authFail.Load(),
 		Units: s.units.Load(), AudioDatagrams: s.audio.Load(),
 		AudioRTP: s.audioRTP.Load(), AudioUnits: s.audioUnits.Load(), AudioOverflow: s.audioOverflow.Load(), AudioAuthFail: s.audioAuthFail.Load(),
@@ -447,8 +463,18 @@ func (s *Stream) receiveAudio(l *leg, data []byte) bool {
 	return true
 }
 
+// depacketizer 是两种视频拆包器共有的接口。
+type depacketizer interface {
+	Push(h hpmedia.RTPHeader, payload []byte) (hpmedia.AccessUnit, bool)
+}
+
 func (s *Stream) videoReceiver(l *leg) func([]byte) bool {
-	depack := hpmedia.NewH264Depacketizer()
+	var depack depacketizer
+	if s.cfg.HEVC {
+		depack = hpmedia.NewHEVCDepacketizer()
+	} else {
+		depack = hpmedia.NewH264Depacketizer()
+	}
 	waitKey := false
 	return func(data []byte) bool {
 		if hpmedia.IsRTCP(data) {
@@ -472,7 +498,7 @@ func (s *Stream) videoReceiver(l *leg) func([]byte) bool {
 			return true
 		}
 		if waitKey {
-			if !hasIDR(unit) {
+			if !hasKeyframe(unit, s.cfg.HEVC) {
 				return true
 			}
 			waitKey = false
@@ -494,9 +520,16 @@ func (s *Stream) closeAudio() { s.audioOnce.Do(func() { close(s.audioCh) }) }
 
 func (s *Stream) closeVideo() { s.videoOnce.Do(func() { close(s.video) }) }
 
-func hasIDR(u hpmedia.AccessUnit) bool {
+func hasKeyframe(u hpmedia.AccessUnit, hevc bool) bool {
 	for _, nal := range u {
-		if len(nal) > 0 && nal[0]&0x1f == nalIDR {
+		if hevc {
+			if len(nal) >= 2 {
+				typ := (nal[0] >> 1) & 0x3f
+				if typ >= hevcIRAPFirst && typ <= hevcIRAPLast {
+					return true
+				}
+			}
+		} else if len(nal) > 0 && nal[0]&0x1f == nalIDR {
 			return true
 		}
 	}

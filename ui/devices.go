@@ -78,6 +78,7 @@ type editForm struct {
 	name, host, port, user, pw *ui.Signal[string]
 	save                       *ui.Signal[bool]
 	quality, scale, hpRes      *ui.Signal[int] // hpRes 是 hpResChoices 下标
+	codec                      *ui.Signal[int] // 编码：0 H.264，1 HEVC；仅高性能画质使用
 	err                        *ui.Signal[string]
 }
 
@@ -89,6 +90,7 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 		save: ui.NewSignal(p.SavePassword), scale: ui.NewSignal(p.Scale),
 		hpRes:   ui.NewSignal(hpResIndex(p.HPResolution)),
 		quality: ui.NewSignal(0), err: ui.NewSignal(""),
+		codec: ui.NewSignal(0),
 	}
 	switch {
 	case p.HighPerformance:
@@ -97,6 +99,9 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 		f.quality.Set(3)
 	case p.Adaptive:
 		f.quality.Set(1)
+	}
+	if p.HEVC {
+		f.codec.Set(1)
 	}
 	return f
 }
@@ -124,6 +129,8 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	// 缩放和分辨率各自保留，切换画质时互不丢失。
 	p.Scale = min(max(f.scale.Peek(), 0), len(scaleChoices)-1)
 	p.HPResolution = hpResIndex(f.hpRes.Peek())
+	// 编码只在高性能时可选；其他画质保留原值。
+	p.HEVC = f.codec.Peek() == 1
 	return p, ""
 }
 
@@ -155,6 +162,12 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 			labels[i] = ch.label()
 		}
 		ui.Segmented(f.scale, labels...).Label(locales.Scale())
+	})
+	ui.Show(func() bool { return f.quality.Get() == 2 }, func() {
+		c := ui.Segmented(f.codec, "H.264", "HEVC")
+		c.Label(locales.Codec())
+		c.Choice(0).Tooltip(locales.CodecH264Tip())
+		c.Choice(1).Tooltip(locales.CodecHEVCTip())
 	})
 	ui.Show(func() bool { return f.quality.Get() >= 2 }, func() {
 		// Select 按字符串选择，这里在 hpResChoices 下标和标签之间换算。

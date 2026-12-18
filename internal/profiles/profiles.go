@@ -32,8 +32,10 @@ type Profile struct {
 	User         string `json:"user"`
 	SavePassword bool   `json:"savePassword"` // 密码是否存进了凭据管理器；本包不存密码
 	Adaptive     bool   `json:"adaptive"`     // 画质：Adaptive
-	// HighPerformance 画质：高性能（UDP 媒体流 + H.264）；与 Adaptive 互斥，同时为真时界面按高性能处理。
+	// HighPerformance 画质：高性能（UDP 媒体流）；与 Adaptive 互斥，同时为真时界面按高性能处理。
 	HighPerformance bool `json:"highPerformance"`
+	// HEVC 仅在高性能画质时生效；默认 false，使用 H.264。
+	HEVC bool `json:"hevc"`
 	// VirtualDisplay 画质：Adaptive + 虚拟显示器（标准 RFB 画面，可改远端分辨率）；只在 Adaptive 为真且不是高性能时生效。
 	VirtualDisplay bool `json:"virtualDisplay"`
 	Scale          int  `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口

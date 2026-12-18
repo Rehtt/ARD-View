@@ -15,7 +15,7 @@ ARD Viewer 是執行在 Windows 上的 Apple 螢幕共享用戶端。它連接�
 - **無損**（預設）：標準模式，走 TCP 5900，畫面用 zlib 無損編碼。
 - **Adaptive**：標準模式，畫面用 Apple 的 0x3f3 有損圖塊編碼，頻寬更低。
 - **虛擬顯示器**（實驗性）：Adaptive 畫面跑在 Mac 新建的虛擬顯示器上，遠端解析度可以跟隨視窗大小，也可以固定。工作階段期間 Mac 的實體螢幕會被隱藏。需要 Mac 支援虛擬顯示器（Apple Silicon）；這是非官方組合，只有 zDesk 在 macOS 26 上測過。
-- **高效能**（實驗性）：Mac 透過 UDP/SRTP 推送 H.264 影片和 AAC-ELD 音訊。
+- **高效能**（實驗性）：Mac 透過 UDP/SRTP 推送 H.264 或 HEVC 影片和 AAC-ELD 音訊。編碼在裝置設定裡選：H.264 是 4:2:0，顯示卡硬體解碼；HEVC 是 4:4:4，文字更清楚、頻寬更小，但多數顯示卡不能硬體解碼 4:4:4，會用 CPU 軟體解碼。
   - 影片預設用 D3D11VA 硬體解碼，硬體解碼無法使用時回退到軟體解碼。
   - 有聲音，用 waveOut 播放。
   - 遠端解析度可以跟隨視窗大小，也可以固定。
@@ -33,7 +33,7 @@ ARD Viewer 是執行在 Windows 上的 Apple 螢幕共享用戶端。它連接�
 - 修飾鍵預設：可在 PC 鍵位和 Mac 鍵位之間切換。輸入設定和鍵位預設會儲存。
 - 系統鍵轉送：可選擇把 Win、Alt+Tab、Alt+Esc、Ctrl+Esc、Alt+Space 傳給 Mac。這項功能用低階鍵盤攔截（hook）實作，預設關閉。Ctrl+Alt+Del 無法攔截。
 - 狀態列：可顯示影格率、延遲、網路速度、時間長度和記憶體。
-- 裝置管理：儲存裝置清單，支援搜尋。勾選「儲存密碼」後，密碼存入 Windows 認證管理員，不寫入設定檔。每台裝置單獨記住畫質、縮放，以及高效能和虛擬顯示器的解析度。裝置設定裡畫質選項懸停時顯示各模式說明。
+- 裝置管理：儲存裝置清單，支援搜尋。勾選「儲存密碼」後，密碼存入 Windows 認證管理員，不寫入設定檔。每台裝置單獨記住畫質、縮放，高效能的編碼，以及高效能和虛擬顯示器的解析度。裝置設定裡畫質選項懸停時顯示各模式說明。
 - 多語言：介面支援英語、簡體中文、繁體中文，可在主畫面的「設定」中切換，預設跟隨系統。
 
 ## 使用前提
@@ -109,7 +109,7 @@ internal/         通訊協定與工作階段實作（不依賴 mygo）
   record/         AES-128-CBC 記錄層
   session/        工作階段流程
   mvs/            Adaptive（0x3f3）圖塊解碼
-  hpmedia/        高效能模式：offer/應答、SRTP、H.264 解封包
+  hpmedia/        高效能模式：offer/應答、SRTP、H.264 和 HEVC 解封包
   hpstream/       高效能模式：UDP 收發
   frames/         讀取 goroutine 與 UI 執行緒之間交接畫面影格
   audioout/       音訊輸出
@@ -117,11 +117,11 @@ internal/         通訊協定與工作階段實作（不依賴 mygo）
   profiles/       裝置設定持久化
   winhook/        Windows 低階鍵盤攔截（hook）
   tcpinfo/        讀取 TCP 延遲
-decode/           透過 FFmpeg 解碼 H.264 與 AAC
+decode/           透過 FFmpeg 解碼 H.264、HEVC 與 AAC
 tools/            獨立命令列工具
   ardprobe/       通訊協定探測：列出驗證類型、登入、儲存首個影格
   ffmpeg/         FFmpeg 自行編譯指令碼
-  h264png/        離線把 H.264 位元串流的指定影格解成 PNG
+  h264png/        離線把 H.264 或 HEVC 位元串流的指定影格解成 PNG
   aacstat/        離線統計音訊 dump 的解碼結果
   genicon/        產生應用程式圖示
 resources/        隨應用程式打包的資源

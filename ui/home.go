@@ -51,16 +51,20 @@ type Remote interface {
 	Close() error
 }
 
-// videoDecoder 是高性能会话用的 H.264 解码器；测试中替换工厂。
+// videoDecoder 是高性能会话用的 H.264/HEVC 解码器；测试中替换工厂。
 type videoDecoder interface {
 	Decode(annexB []byte) (*image.RGBA, error)
 	DecodeYUV(annexB []byte, dst *decode.YUVFrame) (decode.VideoFrame, error)
 	Close()
 }
 
-// newVideoDecoder 创建解码器。失败时错误已说明需要哪些 DLL。
-var newVideoDecoder = func() (videoDecoder, error) {
-	d, err := decode.NewH264HW()
+// newVideoDecoder 创建解码器，hevc 为真时解 HEVC，否则解 H.264。失败时错误已说明需要哪些 DLL。
+var newVideoDecoder = func(hevc bool) (videoDecoder, error) {
+	newHW := decode.NewH264HW
+	if hevc {
+		newHW = decode.NewHEVCHW
+	}
+	d, err := newHW()
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +196,11 @@ func diagText(st hpstream.Stats, d *hpDiag) string {
 	if st.Resizes > 0 {
 		resize = locales.DiagResizes(int(st.Resizes))
 	}
-	s := locales.DiagMain(st.Stage, st.LayoutW, st.LayoutH, resize, int(st.Offers), int(st.Answers), int(st.Datagrams), int(st.Foreign), int(st.AuthFail), int(st.RTP),
+	codec := ""
+	if st.Codec != "" {
+		codec = st.Codec + " · "
+	}
+	s := locales.DiagMain(codec, st.Stage, st.LayoutW, st.LayoutH, resize, int(st.Offers), int(st.Answers), int(st.Datagrams), int(st.Foreign), int(st.AuthFail), int(st.RTP),
 		int(st.AudioDatagrams), int(st.AudioRTP), int(st.AudioAuthFail),
 		int(d.audioFrames.Load()), int(d.audioErrs.Load()), int(d.audioLost.Load()), int(d.audioBufMs.Load()), int(st.Units), int(st.Lost), int(st.Overflow),
 		int(d.calls.Load()), int(d.images.Load()), int(d.errs.Load()))
@@ -1523,6 +1531,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				opts = session.Options{
 					Adaptive:        p.Adaptive && !p.HighPerformance,
 					HighPerformance: p.HighPerformance,
+					HEVC:            p.HighPerformance && p.HEVC,
 					VirtualDisplay:  p.Adaptive && p.VirtualDisplay && !p.HighPerformance,
 				}
 			}
@@ -1557,7 +1566,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			go func() {
 				result := &dialResult{}
 				if opts.HighPerformance {
-					result.decoder, result.err = newVideoDecoder()
+					result.decoder, result.err = newVideoDecoder(opts.HEVC)
 				}
 				if result.err == nil && ctx.Err() == nil {
 					result.remote, result.err = dial(ctx, p.Host, p.EffectivePort(), p.User, pw, opts)

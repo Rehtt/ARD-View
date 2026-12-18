@@ -123,7 +123,7 @@ func useDecoder(t *testing.T, d videoDecoder, err error) *atomic.Int32 {
 	t.Helper()
 	var made atomic.Int32
 	old := newVideoDecoder
-	newVideoDecoder = func() (videoDecoder, error) {
+	newVideoDecoder = func(bool) (videoDecoder, error) {
 		made.Add(1)
 		if err != nil {
 			return nil, err
