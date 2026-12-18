@@ -25,15 +25,15 @@ Standard mode features:
 
 - Remote screen display, with keyboard, mouse, and scroll wheel input.
 - Two-way text and image clipboard sync (PNG/TIFF from the Mac is converted to PNG; local PNG/bitmap is sent to the Mac as PNG; text over 1 MB, images over 15 MB, or a whole clipboard over 16 MB is ignored; file references are not synced). Under "Input > Clipboard" you can turn off This PC → Mac and Mac → This PC separately.
-- Scale: 100%, 75%, 50%, or fit window. When scaled down, the Mac shrinks the image before encoding to save bandwidth.
-- Multiple displays: switch the screen to view in the "Display" menu, or show all displays.
+- Scale: 100%, 75%, 50%, or fit window. When scaled down, the Mac shrinks the image before encoding to save bandwidth. Virtual display mode uses resolution instead and has no scaling.
+- Multiple displays: switch the screen to view in the "Display" menu, or show all displays. Not available in virtual display mode.
 
 Both modes support:
 
 - Modifier key presets: switch between PC keys and Mac keys. Input settings and key presets are saved.
 - System key forwarding: optionally send Win, Alt+Tab, Alt+Esc, Ctrl+Esc, and Alt+Space to the Mac. This uses a low-level keyboard hook and is off by default. Ctrl+Alt+Del cannot be intercepted.
 - Status bar: can show frame rate, latency, network speed, duration, and memory.
-- Device management: keeps a device list with search. When "Save password" is checked, the password is stored in Windows Credential Manager and not written to the configuration file. Quality, scale, and high-performance resolution are remembered per device.
+- Device management: keeps a device list with search. When "Save password" is checked, the password is stored in Windows Credential Manager and not written to the configuration file. Quality, scale, and the resolution for high performance and virtual display are remembered per device. Hovering over a quality option in the device settings shows what the mode does.
 - Multiple languages: the UI supports English, Simplified Chinese, and Traditional Chinese. Switch in "Settings" on the main screen; the default follows the system.
 
 ## Requirements

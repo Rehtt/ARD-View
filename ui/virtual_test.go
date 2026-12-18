@@ -178,3 +178,67 @@ func TestVirtualDisplayResolution(t *testing.T) {
 		t.Fatalf("固定分辨率不应随窗口请求：%v", r.resizeCalls())
 	}
 }
+
+// 设备配置对话框：无损和 Adaptive 显示缩放，高性能和虚拟显示器显示分辨率，两者互斥。
+func TestEditDialogScaleOrResolution(t *testing.T) {
+	st := newFakeStore(devProfile())
+	tt, _, _ := setupWith(t, st)
+	defer tt.Close()
+	menuPick(t, tt, "mac.local", "配置…")
+	has := func(label string) bool {
+		_, ok := tt.Find(label)
+		return ok
+	}
+	for _, c := range []struct {
+		click string
+		res   bool
+	}{{"虚拟显示器", true}, {"无损", false}, {"高性能", true}, {"Adaptive", false}} {
+		if err := tt.Click(c.click); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if has("分辨率") != c.res || has("缩放") == c.res {
+			t.Fatalf("点 %s：分辨率=%v 缩放=%v", c.click, has("分辨率"), has("缩放"))
+		}
+	}
+}
+
+// 在对话框里选分辨率后保存，HPResolution 写入所选项的下标；缩放保持原值。
+func TestEditDialogResolutionSaved(t *testing.T) {
+	p := devProfile()
+	p.Scale = 2
+	st := newFakeStore(p)
+	tt, _, _ := setupWith(t, st)
+	defer tt.Close()
+	menuPick(t, tt, "mac.local", "配置…")
+	if err := tt.Click("高性能"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("分辨率"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("1920×1080"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	want := hpResIdx(t, "1920×1080")
+	d := untilSaved(t, tt, st, "保存分辨率", func(d profiles.Data) bool { return len(d.Profiles) == 1 && d.Profiles[0].HPResolution == want })
+	if p := d.Profiles[0]; !p.HighPerformance || p.Scale != 2 {
+		t.Fatalf("保存结果 %+v", p)
+	}
+}
+
+// 表单层：已保存的分辨率下标回显，越界归零。
+func TestEditFormHPResolution(t *testing.T) {
+	p := devProfile()
+	p.HPResolution = 3
+	if got := newEditForm(p, false).hpRes.Peek(); got != 3 {
+		t.Fatalf("回显 %d", got)
+	}
+	p.HPResolution = 99
+	if got := newEditForm(p, false).hpRes.Peek(); got != 0 {
+		t.Fatalf("越界应归零，实际 %d", got)
+	}
+}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -76,7 +77,7 @@ type editForm struct {
 	isNew                      bool
 	name, host, port, user, pw *ui.Signal[string]
 	save                       *ui.Signal[bool]
-	quality, scale             *ui.Signal[int]
+	quality, scale, hpRes      *ui.Signal[int] // hpRes 是 hpResChoices 下标
 	err                        *ui.Signal[string]
 }
 
@@ -86,6 +87,7 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 		name: ui.NewSignal(p.Name), host: ui.NewSignal(p.Host), user: ui.NewSignal(p.User),
 		port: ui.NewSignal(strconv.Itoa(p.EffectivePort())), pw: ui.NewSignal(""),
 		save: ui.NewSignal(p.SavePassword), scale: ui.NewSignal(p.Scale),
+		hpRes:   ui.NewSignal(hpResIndex(p.HPResolution)),
 		quality: ui.NewSignal(0), err: ui.NewSignal(""),
 	}
 	switch {
@@ -119,7 +121,9 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	p.Adaptive = q == 1 || q == 3
 	p.HighPerformance = q == 2
 	p.VirtualDisplay = q == 3
+	// 缩放和分辨率各自保留，切换画质时互不丢失。
 	p.Scale = min(max(f.scale.Peek(), 0), len(scaleChoices)-1)
+	p.HPResolution = hpResIndex(f.hpRes.Peek())
 	return p, ""
 }
 
@@ -138,12 +142,34 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 	ui.TextInput(f.user).Placeholder(locales.Username()).Label(locales.Username())
 	ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
 	ui.Checkbox(f.save, locales.SavePassword())
-	ui.Segmented(f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance(), locales.QualityVirtualDisplay()).Label(locales.Quality())
-	labels := make([]string, len(scaleChoices))
-	for i, ch := range scaleChoices {
-		labels[i] = ch.label()
-	}
-	ui.Segmented(f.scale, labels...).Label(locales.Scale())
+	q := ui.Segmented(f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance(), locales.QualityVirtualDisplay())
+	q.Label(locales.Quality())
+	q.Choice(0).Tooltip(locales.QualityLosslessTip())
+	q.Choice(1).Tooltip(locales.QualityAdaptiveTip())
+	q.Choice(2).Tooltip(locales.QualityHighPerformanceTip())
+	q.Choice(3).Tooltip(locales.QualityVirtualDisplayTip())
+	// 高性能和虚拟显示器按分辨率显示远端画面，缩放不起作用；其余画质才有缩放。
+	ui.Show(func() bool { return f.quality.Get() < 2 }, func() {
+		labels := make([]string, len(scaleChoices))
+		for i, ch := range scaleChoices {
+			labels[i] = ch.label()
+		}
+		ui.Segmented(f.scale, labels...).Label(locales.Scale())
+	})
+	ui.Show(func() bool { return f.quality.Get() >= 2 }, func() {
+		// Select 按字符串选择，这里在 hpResChoices 下标和标签之间换算。
+		resLabels := make([]string, len(hpResChoices))
+		for i, ch := range hpResChoices {
+			resLabels[i] = ch.label()
+		}
+		sel := ui.NewSignal(resLabels[f.hpRes.Peek()])
+		ui.Effect(func() {
+			if i := slices.Index(resLabels, sel.Get()); i >= 0 {
+				f.hpRes.Set(i)
+			}
+		})
+		ui.Select(sel, resLabels).Label(locales.Resolution())
+	})
 	ui.Show(func() bool { return f.err.Get() != "" }, func() {
 		ui.Text(f.err).Style(s.TextColor(s.Palette.Danger))
 	})

@@ -214,6 +214,22 @@
   "@qualityVirtualDisplay": {
     "description": "Quality option: Adaptive running on a virtual display on the Mac, so the remote resolution can be changed."
   },
+  "qualityLosslessTip": "Standard mode. Sends the raw picture: best quality, most bandwidth. Scale can be set.",
+  "@qualityLosslessTip": {
+    "description": "Tooltip of the Lossless quality option."
+  },
+  "qualityAdaptiveTip": "Standard mode. Adjusts quality to the network: less bandwidth. Scale can be set.",
+  "@qualityAdaptiveTip": {
+    "description": "Tooltip of the Adaptive quality option."
+  },
+  "qualityHighPerformanceTip": "Uses macOS High Performance screen sharing: the Mac streams H.264 video over UDP to a virtual display it creates. Audio is streamed too. Resolution can be set.",
+  "@qualityHighPerformanceTip": {
+    "description": "Tooltip of the High performance quality option."
+  },
+  "qualityVirtualDisplayTip": "Standard mode Adaptive plus a virtual display. The remote resolution follows the setting, and the Mac's main display is hidden. Resolution can be set.",
+  "@qualityVirtualDisplayTip": {
+    "description": "Tooltip of the Virtual display quality option."
+  },
   "quality": "Quality",
   "@quality": {
     "description": "Quality control label."

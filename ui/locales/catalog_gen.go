@@ -830,6 +830,70 @@ func (msgs Messages) QualityVirtualDisplay() string {
 	return Catalog.Format(msgs.locale, "qualityVirtualDisplay", nil)
 }
 
+// QualityLosslessTip says "Standard mode. Sends the raw picture: best quality, most bandwidth. Scale can be set."
+// in the language the app shows.
+//
+// Tooltip of the Lossless quality option.
+func QualityLosslessTip() string {
+	return i18n.Say(func(l string) string { return In(l).QualityLosslessTip() })
+}
+
+// QualityLosslessTip says "Standard mode. Sends the raw picture: best quality, most bandwidth. Scale can be set."
+// in the language of msgs.
+//
+// Tooltip of the Lossless quality option.
+func (msgs Messages) QualityLosslessTip() string {
+	return Catalog.Format(msgs.locale, "qualityLosslessTip", nil)
+}
+
+// QualityAdaptiveTip says "Standard mode. Adjusts quality to the network: less bandwidth. Scale can be set."
+// in the language the app shows.
+//
+// Tooltip of the Adaptive quality option.
+func QualityAdaptiveTip() string {
+	return i18n.Say(func(l string) string { return In(l).QualityAdaptiveTip() })
+}
+
+// QualityAdaptiveTip says "Standard mode. Adjusts quality to the network: less bandwidth. Scale can be set."
+// in the language of msgs.
+//
+// Tooltip of the Adaptive quality option.
+func (msgs Messages) QualityAdaptiveTip() string {
+	return Catalog.Format(msgs.locale, "qualityAdaptiveTip", nil)
+}
+
+// QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 video over UDP to a virtual display it creates. Aud…"
+// in the language the app shows.
+//
+// Tooltip of the High performance quality option.
+func QualityHighPerformanceTip() string {
+	return i18n.Say(func(l string) string { return In(l).QualityHighPerformanceTip() })
+}
+
+// QualityHighPerformanceTip says "Uses macOS High Performance screen sharing: the Mac streams H.264 video over UDP to a virtual display it creates. Aud…"
+// in the language of msgs.
+//
+// Tooltip of the High performance quality option.
+func (msgs Messages) QualityHighPerformanceTip() string {
+	return Catalog.Format(msgs.locale, "qualityHighPerformanceTip", nil)
+}
+
+// QualityVirtualDisplayTip says "Standard mode Adaptive plus a virtual display. The remote resolution follows the setting, and the Mac's main display …"
+// in the language the app shows.
+//
+// Tooltip of the Virtual display quality option.
+func QualityVirtualDisplayTip() string {
+	return i18n.Say(func(l string) string { return In(l).QualityVirtualDisplayTip() })
+}
+
+// QualityVirtualDisplayTip says "Standard mode Adaptive plus a virtual display. The remote resolution follows the setting, and the Mac's main display …"
+// in the language of msgs.
+//
+// Tooltip of the Virtual display quality option.
+func (msgs Messages) QualityVirtualDisplayTip() string {
+	return Catalog.Format(msgs.locale, "qualityVirtualDisplayTip", nil)
+}
+
 // Quality says "Quality"
 // in the language the app shows.
 //
