@@ -33,6 +33,7 @@ Both modes support:
 - Modifier key presets: switch between PC keys and Mac keys. Input settings and key presets are saved.
 - System key forwarding: optionally send Win, Alt+Tab, Alt+Esc, Ctrl+Esc, and Alt+Space to the Mac. This uses a low-level keyboard hook and is off by default. Ctrl+Alt+Del cannot be intercepted.
 - Status bar: can show frame rate, latency, network speed, duration, and memory.
+- Session windows open in normal, windowed fullscreen, or full screen mode per device. Choose a fixed size, remember the last size and position, or start maximized. Tray connections use the same settings.
 - Device management: keeps a device list with search. When "Save password" is checked, the password is stored in Windows Credential Manager and not written to the configuration file. Quality, scale, the high performance codec, and the resolution for high performance and virtual display are remembered per device. Hovering over a quality option in the device settings shows what the mode does.
 - Multiple languages: the UI supports English, Simplified Chinese, and Traditional Chinese. Switch in "Settings" on the main screen; the default follows the system.
 

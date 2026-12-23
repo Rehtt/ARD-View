@@ -1072,6 +1072,150 @@ func (msgs Messages) MenuView() string {
 	return Catalog.Format(msgs.locale, "menuView", nil)
 }
 
+// SessionWindow says "Window"
+// in the language the app shows.
+func SessionWindow() string {
+	return Catalog.Say("sessionWindow", nil)
+}
+
+// SessionWindow says "Window"
+// in the language of msgs.
+func (msgs Messages) SessionWindow() string {
+	return Catalog.Format(msgs.locale, "sessionWindow", nil)
+}
+
+// CustomSize says "Custom size"
+// in the language the app shows.
+func CustomSize() string {
+	return Catalog.Say("customSize", nil)
+}
+
+// CustomSize says "Custom size"
+// in the language of msgs.
+func (msgs Messages) CustomSize() string {
+	return Catalog.Format(msgs.locale, "customSize", nil)
+}
+
+// ViewOnConnect says "Initial view"
+// in the language the app shows.
+func ViewOnConnect() string {
+	return Catalog.Say("viewOnConnect", nil)
+}
+
+// ViewOnConnect says "Initial view"
+// in the language of msgs.
+func (msgs Messages) ViewOnConnect() string {
+	return Catalog.Format(msgs.locale, "viewOnConnect", nil)
+}
+
+// WindowSize says "Window size"
+// in the language the app shows.
+func WindowSize() string {
+	return Catalog.Say("windowSize", nil)
+}
+
+// WindowSize says "Window size"
+// in the language of msgs.
+func (msgs Messages) WindowSize() string {
+	return Catalog.Format(msgs.locale, "windowSize", nil)
+}
+
+// WindowFixed says "Fixed size"
+// in the language the app shows.
+func WindowFixed() string {
+	return Catalog.Say("windowFixed", nil)
+}
+
+// WindowFixed says "Fixed size"
+// in the language of msgs.
+func (msgs Messages) WindowFixed() string {
+	return Catalog.Format(msgs.locale, "windowFixed", nil)
+}
+
+// WindowCustom says "Custom"
+// in the language the app shows.
+func WindowCustom() string {
+	return Catalog.Say("windowCustom", nil)
+}
+
+// WindowCustom says "Custom"
+// in the language of msgs.
+func (msgs Messages) WindowCustom() string {
+	return Catalog.Format(msgs.locale, "windowCustom", nil)
+}
+
+// WindowPreset says "Size preset"
+// in the language the app shows.
+func WindowPreset() string {
+	return Catalog.Say("windowPreset", nil)
+}
+
+// WindowPreset says "Size preset"
+// in the language of msgs.
+func (msgs Messages) WindowPreset() string {
+	return Catalog.Format(msgs.locale, "windowPreset", nil)
+}
+
+// WindowRemember says "Remember size and position"
+// in the language the app shows.
+func WindowRemember() string {
+	return Catalog.Say("windowRemember", nil)
+}
+
+// WindowRemember says "Remember size and position"
+// in the language of msgs.
+func (msgs Messages) WindowRemember() string {
+	return Catalog.Format(msgs.locale, "windowRemember", nil)
+}
+
+// WindowMaximized says "Maximized"
+// in the language the app shows.
+func WindowMaximized() string {
+	return Catalog.Say("windowMaximized", nil)
+}
+
+// WindowMaximized says "Maximized"
+// in the language of msgs.
+func (msgs Messages) WindowMaximized() string {
+	return Catalog.Format(msgs.locale, "windowMaximized", nil)
+}
+
+// WindowWidth says "Window width"
+// in the language the app shows.
+func WindowWidth() string {
+	return Catalog.Say("windowWidth", nil)
+}
+
+// WindowWidth says "Window width"
+// in the language of msgs.
+func (msgs Messages) WindowWidth() string {
+	return Catalog.Format(msgs.locale, "windowWidth", nil)
+}
+
+// WindowHeight says "Window height"
+// in the language the app shows.
+func WindowHeight() string {
+	return Catalog.Say("windowHeight", nil)
+}
+
+// WindowHeight says "Window height"
+// in the language of msgs.
+func (msgs Messages) WindowHeight() string {
+	return Catalog.Format(msgs.locale, "windowHeight", nil)
+}
+
+// ErrWindowSize says "Enter a width of 320–16384 and a height of 240–16384."
+// in the language the app shows.
+func ErrWindowSize() string {
+	return Catalog.Say("errWindowSize", nil)
+}
+
+// ErrWindowSize says "Enter a width of 320–16384 and a height of 240–16384."
+// in the language of msgs.
+func (msgs Messages) ErrWindowSize() string {
+	return Catalog.Format(msgs.locale, "errWindowSize", nil)
+}
+
 // ViewNormal says "Normal window"
 // in the language the app shows.
 //

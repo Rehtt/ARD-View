@@ -274,6 +274,18 @@
   "@menuView": {
     "description": "Session view menu."
   },
+  "sessionWindow": "Window",
+  "customSize": "Custom size",
+  "viewOnConnect": "Initial view",
+  "windowSize": "Window size",
+  "windowFixed": "Fixed size",
+  "windowCustom": "Custom",
+  "windowPreset": "Size preset",
+  "windowRemember": "Remember size and position",
+  "windowMaximized": "Maximized",
+  "windowWidth": "Window width",
+  "windowHeight": "Window height",
+  "errWindowSize": "Enter a width of 320–16384 and a height of 240–16384.",
   "viewNormal": "Normal window",
   "@viewNormal": {
     "description": "Session view mode."

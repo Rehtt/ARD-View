@@ -92,10 +92,14 @@ func (v *sessionView) menuButton(label string, build func(*ui.Menu)) {
 	ui.PopoverMenuButton(label, build, ui.PopoverMenuButtonOptions{Open: open})
 }
 
+func viewLabels() []string {
+	return []string{locales.ViewNormal(), locales.ViewWindowedFullscreen(), locales.ViewFullscreen()}
+}
+
 func (a *activeSession) viewMenuButton() {
 	v := a.view
 	v.menuButton(locales.MenuView(), func(m *ui.Menu) {
-		for mode, label := range []string{locales.ViewNormal(), locales.ViewWindowedFullscreen(), locales.ViewFullscreen()} {
+		for mode, label := range viewLabels() {
 			next := viewMode(mode)
 			m.Item(label).Radio(v.mode.Peek() == next).OnClick(func() {
 				if !a.closed {

@@ -2108,6 +2108,30 @@ func TestSearchFilter(t *testing.T) {
 	}
 }
 
+func TestEditDialogSmallWindow(t *testing.T) {
+	tt, _, _ := setupWith(t, newFakeStore(hpProfile()))
+	defer tt.Close()
+	menuPick(t, tt, "mac.local", "配置…")
+	tt.Resize(440, 480)
+	tt.Frame()
+	save, ok := tt.Find("保存")
+	if !ok || save.Y+save.H > 480 {
+		t.Fatalf("保存按钮超出窗口：%+v", save)
+	}
+	tt.Scroll(ui.Point{X: 220, Y: 210}, 0, 600)
+	if after, ok := tt.Find("保存"); !ok || after != save {
+		t.Fatalf("滚动后保存按钮位置变了：%+v → %+v", save, after)
+	}
+	for _, label := range []string{"分辨率", "1920×1080", "保存"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tt.HasExactText("配置设备") {
+		t.Fatal("保存后应关闭对话框")
+	}
+}
+
 func TestEditRename(t *testing.T) {
 	st := newFakeStore(devProfile())
 	tt, _, _ := setupWith(t, st)

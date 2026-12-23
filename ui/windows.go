@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 
+	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/ui/locales"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -31,10 +32,56 @@ type mainWindow interface {
 
 type openSessionWindow func(opts mygo.WindowOptions, mount func(sessionWindow), closed func()) sessionWindow
 
+const (
+	windowFixed     = "fixed"
+	windowRemember  = "remember"
+	windowMaximized = "maximized"
+)
+
+func validWindowSize(width, height int) bool {
+	return width >= 320 && height >= 240 && width <= 16384 && height <= 16384
+}
+
+func windowSizeMode(p profiles.Profile) string {
+	switch p.WindowSize {
+	case windowFixed, windowMaximized:
+		return p.WindowSize
+	case "":
+		// 旧版固定大小只保存宽高，没有写入模式。
+		if validWindowSize(p.WindowWidth, p.WindowHeight) {
+			return windowFixed
+		}
+	}
+	return windowRemember
+}
+
+func fixedWindowSize(p profiles.Profile) (int, int) {
+	if validWindowSize(p.WindowWidth, p.WindowHeight) {
+		return p.WindowWidth, p.WindowHeight
+	}
+	return 960, 640
+}
+
+func sessionWindowOptions(p profiles.Profile) mygo.WindowOptions {
+	width, height := fixedWindowSize(p)
+	opts := mygo.WindowOptions{Title: p.Title(), Width: width, Height: height}
+	switch windowSizeMode(p) {
+	case windowRemember:
+		opts.StateKey = "session-" + p.ID
+	case windowMaximized:
+		opts.Maximized = true
+	}
+	return opts
+}
+
 func openNativeSession(opts mygo.WindowOptions, mount func(sessionWindow), closed func()) sessionWindow {
 	var w *mygo.Window
 	opts.Content = ui.View(func() { mount(w) })
 	w = mygo.NewWindow(opts)
+	// StateKey 也恢复原生全屏。连接阶段保持窗口状态，成功后按设备设置切换视图。
+	if opts.StateKey != "" && w.IsFullScreen() {
+		w.SetFullScreen(false)
+	}
 	w.OnClosed(closed)
 	return w
 }

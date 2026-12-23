@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/ui/locales"
 	"github.com/egoist/mygo"
@@ -328,4 +329,121 @@ func TestCloseLoadingWindowCancelsOnlyItsDial(t *testing.T) {
 	}
 	b.reply <- newFakeRemote()
 	until(t, tt, "另一设备连接成功", func() bool { return other.view.HasExactText(locales.Disconnect()) })
+}
+
+func TestSessionWindowOptions(t *testing.T) {
+	p := devProfile()
+	opts := sessionWindowOptions(p)
+	if opts.Width != 960 || opts.Height != 640 || opts.Maximized || opts.StateKey == "" {
+		t.Fatal("旧设备默认应记住大小和位置")
+	}
+	f := newEditForm(p, true)
+	if f.windowSize.Peek() != windowRemember {
+		t.Fatal("新设备默认应记住大小和位置")
+	}
+	f.windowSize.Set(windowFixed)
+	f.preset.Set("")
+	f.width.Set("-1")
+	if _, msg := f.validate(); msg == "" {
+		t.Fatal("应拒绝负宽度")
+	}
+	f.width.Set("1920")
+	f.height.Set("1080")
+	p, msg := f.validate()
+	opts = sessionWindowOptions(p)
+	if msg != "" || opts.Width != 1920 || opts.Height != 1080 || opts.StateKey != "" {
+		t.Fatal("固定大小未生效", msg)
+	}
+	p.WindowSize = windowMaximized
+	if opts = sessionWindowOptions(p); !opts.Maximized || opts.StateKey != "" {
+		t.Fatal("最大化不应恢复上次窗口")
+	}
+	p.WindowSize = windowRemember
+	key := sessionWindowOptions(p).StateKey
+	p.ID = "other"
+	if key == "" || key == sessionWindowOptions(p).StateKey {
+		t.Fatal("不同设备应独立记住窗口")
+	}
+}
+
+func TestTrayUsesSavedSessionView(t *testing.T) {
+	p := devProfile()
+	p.WindowSize = windowMaximized
+	st := newFakeStore(p)
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	menuPick(t, tt, "mac.local", "配置…")
+	for _, label := range []string{"连接视图", "全屏", "窗口大小", "记住大小和位置", "保存"} {
+		clickViewControl(t, tt, label)
+	}
+	untilSaved(t, tt, st, "保存启动视图", func(d profiles.Data) bool {
+		return len(d.Profiles) == 1 && d.Profiles[0].ViewMode == int(fullscreen) && d.Profiles[0].WindowSize == windowRemember
+	})
+	hideHome(t, tt)
+	chooseTrayItem(tt.tray.menu.Items()[1].Submenu[0])
+	waitDial(t, tt, dialed)
+	w := tt.windows[0]
+	if w.fullscreen {
+		t.Fatal("连接中不应全屏")
+	}
+	reply <- func() (Remote, error) { return newFakeRemote(), nil }
+	until(t, tt, "托盘连接后进入全屏", func() bool { return w.fullscreen })
+	revealViewBar(t, tt)
+	clickViewControl(t, tt, "视图")
+	clickViewControl(t, tt, "普通窗口")
+	if w.fullscreen {
+		t.Fatal("连接后应能从视图菜单退出全屏")
+	}
+}
+
+func TestFixedWindowPresets(t *testing.T) {
+	p := devProfile()
+	p.WindowWidth, p.WindowHeight = 1100, 750
+	st := newFakeStore(p)
+	tt, _, _ := setupWith(t, st)
+	defer tt.Close()
+	menuPick(t, tt, "mac.local", "配置…")
+	if !tt.HasExactText("自定义") || !tt.HasExactText("自定义尺寸") {
+		t.Fatal("非预设尺寸应显示自定义输入框")
+	}
+	clickViewControl(t, tt, "预设尺寸")
+	clickViewControl(t, tt, "1600×900")
+	if tt.HasExactText("自定义尺寸") {
+		t.Fatal("选择预设后应隐藏自定义输入框")
+	}
+	clickViewControl(t, tt, "保存")
+	untilSaved(t, tt, st, "保存固定尺寸", func(d profiles.Data) bool {
+		return len(d.Profiles) == 1 && d.Profiles[0].WindowWidth == 1600 && d.Profiles[0].WindowHeight == 900
+	})
+	menuPick(t, tt, "mac.local", "配置…")
+	if !tt.HasExactText("1600×900") {
+		t.Fatal("重新打开应显示保存的预设")
+	}
+	clickViewControl(t, tt, "预设尺寸")
+	clickViewControl(t, tt, "自定义")
+	if !tt.HasExactText("自定义尺寸") {
+		t.Fatal("选择自定义后应显示宽高输入框")
+	}
+}
+
+func TestWindowSizeExpansion(t *testing.T) {
+	tt, _, _ := setupWith(t, newFakeStore(hpProfile()))
+	defer tt.Close()
+	menuPick(t, tt, "mac.local", "配置…")
+	tt.Resize(600, 480)
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 300, Y: 280}, 0, 600)
+	for _, step := range []struct{ control, choice, revealed string }{
+		{"窗口大小", "固定大小", "预设尺寸"},
+		{"预设尺寸", "自定义", "窗口宽度"},
+	} {
+		clickViewControl(t, tt, step.control)
+		clickViewControl(t, tt, step.choice)
+		tt.Frame()
+		save, _ := tt.Find("保存")
+		field, ok := tt.Find(step.revealed)
+		if !ok || field.Y+field.H > save.Y {
+			t.Fatalf("%s 未完整显示：%+v，保存按钮 %+v", step.revealed, field, save)
+		}
+	}
 }

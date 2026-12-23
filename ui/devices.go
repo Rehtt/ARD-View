@@ -71,19 +71,36 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 	})
 }
 
+// 最后一项为空，表示自定义宽高。
+var windowPresets = []string{"960×640", "1280×720", "1366×768", "1600×900", "1920×1080", "2560×1440", "3840×2160", ""}
+
 // editForm 是编辑对话框正在编辑的一份副本，字段信号在打开对话框时创建。
 type editForm struct {
-	orig                       profiles.Profile
-	isNew                      bool
-	name, host, port, user, pw *ui.Signal[string]
-	save                       *ui.Signal[bool]
-	quality, scale, hpRes      *ui.Signal[int] // hpRes 是 hpResChoices 下标
-	codec                      *ui.Signal[int] // 编码：0 H.264，1 HEVC；仅高性能画质使用
-	err                        *ui.Signal[string]
+	orig                              profiles.Profile
+	viewMode                          *ui.Signal[int]
+	windowSize, preset, width, height *ui.Signal[string]
+	isNew                             bool
+	name, host, port, user, pw        *ui.Signal[string]
+	save                              *ui.Signal[bool]
+	quality, scale, hpRes             *ui.Signal[int] // hpRes 是 hpResChoices 下标
+	codec                             *ui.Signal[int] // 编码：0 H.264，1 HEVC；仅高性能画质使用
+	err                               *ui.Signal[string]
 }
 
 func newEditForm(p profiles.Profile, isNew bool) *editForm {
+	w, h := fixedWindowSize(p)
+	width, height := strconv.Itoa(w), strconv.Itoa(h)
+	preset := width + "×" + height
+	if !slices.Contains(windowPresets, preset) {
+		preset = ""
+	}
+	if p.ViewMode < 0 || p.ViewMode > int(fullscreen) {
+		p.ViewMode = int(normalWindow)
+	}
 	f := &editForm{
+		viewMode: ui.NewSignal(p.ViewMode), windowSize: ui.NewSignal(windowSizeMode(p)),
+		preset: ui.NewSignal(preset),
+		width:  ui.NewSignal(width), height: ui.NewSignal(height),
 		orig: p, isNew: isNew,
 		name: ui.NewSignal(p.Name), host: ui.NewSignal(p.Host), user: ui.NewSignal(p.User),
 		port: ui.NewSignal(strconv.Itoa(p.EffectivePort())), pw: ui.NewSignal(""),
@@ -122,6 +139,20 @@ func (f *editForm) validate() (profiles.Profile, string) {
 		return p, locales.ErrUserEmpty()
 	}
 	p.Port = port
+	p.ViewMode = f.viewMode.Peek()
+	p.WindowSize = f.windowSize.Peek()
+	if p.WindowSize == windowFixed {
+		w, h := f.width.Peek(), f.height.Peek()
+		if preset := f.preset.Peek(); preset != "" {
+			w, h, _ = strings.Cut(preset, "×")
+		}
+		width, wErr := strconv.Atoi(strings.TrimSpace(w))
+		height, hErr := strconv.Atoi(strings.TrimSpace(h))
+		if wErr != nil || hErr != nil || !validWindowSize(width, height) {
+			return p, locales.ErrWindowSize()
+		}
+		p.WindowWidth, p.WindowHeight = width, height
+	}
 	q := f.quality.Peek()
 	p.Adaptive = q == 1 || q == 3
 	p.HighPerformance = q == 2
@@ -134,54 +165,144 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	return p, ""
 }
 
+// indexSelect 将设备配置中的选项下标映射到当前语言的下拉列表。
+func indexSelect(index *ui.Signal[int], labels []string, label string) {
+	selected := ui.NewSignal(labels[index.Peek()])
+	ui.Effect(func() {
+		if i := slices.Index(labels, selected.Get()); i >= 0 {
+			index.Set(i)
+		}
+	})
+	ui.Select(selected, labels).Label(label)
+}
+
 // editDialog 构建编辑对话框的内容。
 func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 	title := locales.ConfigureDevice()
 	pwHint := locales.PasswordUnchanged()
 	if f.isNew {
-		title, pwHint = locales.AddDevice(), locales.Password()
+		title, pwHint = locales.AddDevice(), ""
 	}
-	panel.Label(title).Style(s.Width(460), s.Gap(8))
-	ui.Text(title).Style(s.FontWeight(s.Bold))
-	ui.TextInput(f.name).Placeholder(locales.NameOptional()).Label(locales.Name())
-	ui.TextInput(f.host).Placeholder(locales.Host()).Label(locales.Host())
-	ui.TextInput(f.port).Placeholder(locales.Port()).Label(locales.Port())
-	ui.TextInput(f.user).Placeholder(locales.Username()).Label(locales.Username())
-	ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
-	ui.Checkbox(f.save, locales.SavePassword())
-	q := ui.Segmented(f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance(), locales.QualityVirtualDisplay())
-	q.Label(locales.Quality())
-	q.Choice(0).Tooltip(locales.QualityLosslessTip())
-	q.Choice(1).Tooltip(locales.QualityAdaptiveTip())
-	q.Choice(2).Tooltip(locales.QualityHighPerformanceTip())
-	q.Choice(3).Tooltip(locales.QualityVirtualDisplayTip())
-	// 高性能和虚拟显示器按分辨率显示远端画面，缩放不起作用；其余画质才有缩放。
-	ui.Show(func() bool { return f.quality.Get() < 2 }, func() {
-		labels := make([]string, len(scaleChoices))
-		for i, ch := range scaleChoices {
-			labels[i] = ch.label()
+	panel.Label(title).Style(s.Width(520), s.MaxWidth(s.Percent(100)), s.MaxHeight(s.Percent(100)), s.Gap(12))
+	ui.Text(title).Style(s.FontWeight(s.Bold), s.FontSize(17))
+	ui.ScrollView().Style(s.Gap(8), s.Shrink(1), s.MinHeight(0)).Children(func() {
+		// 控件保留无障碍名称，视觉标签排在左侧。宽度不足时控件换到下一行。
+		field := func(label string, control func()) ui.Element {
+			return ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(270), s.MinWidth(0), s.Shrink(1)).Children(control)
+				ui.Text(label).AccessHidden(true).Style(s.Width(108), s.Order(-1))
+			})
 		}
-		ui.Segmented(f.scale, labels...).Label(locales.Scale())
-	})
-	ui.Show(func() bool { return f.quality.Get() == 2 }, func() {
-		c := ui.Segmented(f.codec, "H.264", "HEVC")
-		c.Label(locales.Codec())
-		c.Choice(0).Tooltip(locales.CodecH264Tip())
-		c.Choice(1).Tooltip(locales.CodecHEVCTip())
-	})
-	ui.Show(func() bool { return f.quality.Get() >= 2 }, func() {
-		// Select 按字符串选择，这里在 hpResChoices 下标和标签之间换算。
-		resLabels := make([]string, len(hpResChoices))
-		for i, ch := range hpResChoices {
-			resLabels[i] = ch.label()
-		}
-		sel := ui.NewSignal(resLabels[f.hpRes.Peek()])
-		ui.Effect(func() {
-			if i := slices.Index(resLabels, sel.Get()); i >= 0 {
-				f.hpRes.Set(i)
-			}
+		field(locales.NameOptional(), func() {
+			ui.TextInput(f.name).Label(locales.Name())
 		})
-		ui.Select(sel, resLabels).Label(locales.Resolution())
+		field(locales.Host(), func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.TextInput(f.host).Label(locales.Host()).Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
+				ui.TextInput(f.port).Label(locales.Port()).Style(s.Width(80), s.Order(1))
+				ui.Text(locales.Port).AccessHidden(true)
+			})
+		})
+		field(locales.Username(), func() {
+			ui.TextInput(f.user).Label(locales.Username())
+		})
+		field(locales.Password(), func() {
+			ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
+		})
+		ui.Checkbox(f.save, locales.SavePassword())
+		ui.Divider()
+		ui.Text(locales.Quality).Style(s.FontWeight(s.Bold))
+		// 按文案宽度分配空间，长选项在窄窗口中可以换行。
+		segmented := func(label string, selected *ui.Signal[int], labels ...string) *ui.ChoiceElement {
+			group := ui.Segmented(selected, labels...)
+			group.Label(label).Style(s.Wrap(true))
+			for i := range labels {
+				group.Choice(i).Style(s.Grow(1), s.Basis(s.Auto), s.Padding(4, 6))
+			}
+			return group
+		}
+		q := segmented(locales.Quality(), f.quality, locales.QualityLossless(), "Adaptive", locales.QualityHighPerformance(), locales.QualityVirtualDisplay())
+		q.Choice(0).Tooltip(locales.QualityLosslessTip())
+		q.Choice(1).Tooltip(locales.QualityAdaptiveTip())
+		q.Choice(2).Tooltip(locales.QualityHighPerformanceTip())
+		q.Choice(3).Tooltip(locales.QualityVirtualDisplayTip())
+		// 高性能和虚拟显示器按分辨率显示远端画面，缩放不起作用。
+		ui.Show(func() bool { return f.quality.Get() < 2 }, func() {
+			field(locales.Scale(), func() {
+				labels := make([]string, len(scaleChoices))
+				for i, ch := range scaleChoices {
+					labels[i] = ch.label()
+				}
+				segmented(locales.Scale(), f.scale, labels...)
+			})
+		})
+		ui.Show(func() bool { return f.quality.Get() == 2 }, func() {
+			field(locales.Codec(), func() {
+				c := ui.Segmented(f.codec, "H.264", "HEVC").FillEqually()
+				c.Label(locales.Codec())
+				c.Choice(0).Tooltip(locales.CodecH264Tip())
+				c.Choice(1).Tooltip(locales.CodecHEVCTip())
+			})
+		})
+		ui.Show(func() bool { return f.quality.Get() >= 2 }, func() {
+			field(locales.Resolution(), func() {
+				resLabels := make([]string, len(hpResChoices))
+				for i, ch := range hpResChoices {
+					resLabels[i] = ch.label()
+				}
+				indexSelect(f.hpRes, resLabels, locales.Resolution())
+			})
+		})
+
+		ui.Divider()
+		ui.Text(locales.SessionWindow).Style(s.FontWeight(s.Bold))
+		field(locales.ViewOnConnect(), func() {
+			indexSelect(f.viewMode, viewLabels(), locales.ViewOnConnect())
+		})
+		var revealSizes bool
+		field(locales.WindowSize(), func() {
+			ui.SelectNamed(f.windowSize, []string{windowRemember, windowFixed, windowMaximized}, func(size string) string {
+				switch size {
+				case windowFixed:
+					return locales.WindowFixed()
+				case windowMaximized:
+					return locales.WindowMaximized()
+				default:
+					return locales.WindowRemember()
+				}
+			}).Label(locales.WindowSize()).OnChange(func() {
+				revealSizes = f.windowSize.Peek() == windowFixed
+			})
+		})
+		ui.Show(func() bool { return f.windowSize.Get() == windowFixed }, func() {
+			// 仅在手动展开时滚动，打开已有配置时从表单顶部开始。
+			preset := field(locales.WindowPreset(), func() {
+				ui.SelectNamed(f.preset, windowPresets, func(size string) string {
+					if size == "" {
+						return locales.WindowCustom()
+					}
+					return size
+				}).Label(locales.WindowPreset()).OnChange(func() {
+					revealSizes = true
+				})
+			})
+			if revealSizes {
+				preset.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+			ui.Show(func() bool { return f.preset.Get() == "" }, func() {
+				custom := field(locales.CustomSize(), func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						inputStyle := s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0))
+						ui.TextInput(f.width).Label(locales.WindowWidth()).Placeholder(locales.WindowWidth()).Style(inputStyle)
+						ui.Text("×")
+						ui.TextInput(f.height).Label(locales.WindowHeight()).Placeholder(locales.WindowHeight()).Style(inputStyle)
+					})
+				})
+				if revealSizes {
+					custom.ScrollIntoView(ui.ScrollIntoViewOptions{})
+				}
+			})
+		})
 	})
 	ui.Show(func() bool { return f.err.Get() != "" }, func() {
 		ui.Text(f.err).Style(s.TextColor(s.Palette.Danger))

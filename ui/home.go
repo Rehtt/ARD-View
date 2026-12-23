@@ -1344,6 +1344,9 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				onHPRes:     func(i int) { update(p.ID, func(q *profiles.Profile) { q.HPResolution = i }) },
 			}
 			entry.session = a
+			if p.ViewMode >= 0 && p.ViewMode <= int(fullscreen) {
+				a.view.selectMode(viewMode(p.ViewMode))
+			}
 			sender, _ := fileTransferSupported(r)
 			a.fileTransfers = newFileTransfers(c, r, sender, fileUploadTargetDir(p.User), false)
 			if startPreset == input.PresetPC {
@@ -1541,7 +1544,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			entry.cancel = cancel
 			if !forTransfer {
 				entry.result = ui.NewSignal[*dialResult](nil)
-				windowOpts := mygo.WindowOptions{Title: p.Title(), Width: 960, Height: 640}
+				windowOpts := sessionWindowOptions(p)
 				entry.window = open(windowOpts, func(w sessionWindow) {
 					ui.DynamicOn(entry.result.Get, func(result *dialResult) {
 						if entries[p.ID] != entry {
