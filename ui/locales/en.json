@@ -895,6 +895,17 @@
     "description": "Status shown after the upload data is sent and the app waits for the Mac's confirmation."
   },
   "inSession": "Connected",
+  "@inSession": {
+    "description": "Status on a saved device card with a session open."
+  },
+  "statusIdle": "Not connected",
+  "@statusIdle": {
+    "description": "Status on a saved device card with no session."
+  },
+  "statusError": "Error",
+  "@statusError": {
+    "description": "Status on a saved device card whose last connection failed or dropped."
+  },
   "disconnectAndQuit": "Disconnect and quit",
   "confirmQuitSessions": "Disconnect {count} session(s) and quit?",
   "@confirmQuitSessions": {

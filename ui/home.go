@@ -255,6 +255,7 @@ type latestFrame struct {
 	mu        sync.Mutex
 	buffers   [3]decode.YUVFrame
 	displayed *decode.YUVFrame
+	shownRGBA *image.RGBA // 回落软解时正在显示的图，供截图用
 	pending   decode.VideoFrame
 }
 
@@ -298,7 +299,7 @@ func (l *latestFrame) show(bitmap *ui.Bitmap) image.Point {
 	} else {
 		return size
 	}
-	l.displayed = frame.YUV
+	l.displayed, l.shownRGBA = frame.YUV, frame.RGBA
 	l.pending = decode.VideoFrame{}
 	return size
 }
@@ -390,6 +391,10 @@ type activeSession struct {
 	haveLayout  bool                         // 是否收到过布局
 	displayMove bool                         // 当前显示器变了，下一帧到达后重新计算缩放
 	displayer   *latestSender[displayChoice] // 显示器选择发送 goroutine 的待发槽
+
+	lastFrame  *image.RGBA // 标准会话正在显示的帧，供截图用；下一次取帧前不会被写
+	shoot      func()      // 立即截一张图给设备卡片，并重新开始计时
+	cancelShot func()
 }
 
 // displayChoice 是一次显示器选择。
@@ -578,6 +583,10 @@ func (a *activeSession) close() {
 		a.closed = true
 		a.view.selectMode(normalWindow)
 		a.cancelStats()
+		if a.cancelShot != nil {
+			a.cancelShot()
+			a.cancelShot = nil
+		}
 		if a.cancelFit != nil {
 			a.cancelFit()
 			a.cancelFit = nil
@@ -1026,6 +1035,11 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 
 		changed := ui.NewSignal(0)
 		notify := func() { changed.Set(changed.Peek() + 1) }
+		// shots 是设备最近一次会话的截图，断开后保留到应用退出或设备被删除；failed 记录上一次连接失败或意外断开的设备。
+		// 两者变化后用 notify 通知卡片。
+		homeCtx := c // 截图定时器挂在主窗口上：会话窗口最小化时不处理自己的定时器和投递
+		shots := make(map[string]*ui.Bitmap)
+		failed := make(map[string]bool)
 		remove := func(id string) { delete(entries, id); notify() }
 		var prompts []*askForm
 		nextPrompt := func() {
@@ -1362,6 +1376,8 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 						return
 					}
 					errText.Set(locales.ConnectionLost(p.Title() + " · " + err.Error()))
+					failed[p.ID] = true
+					notify()
 					w.Close()
 				})
 			}
@@ -1390,6 +1406,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				if f := ex.Take(); f != nil {
 					first := a.fbSize.Peek().X == 0
 					a.bitmap.Update(f)
+					a.lastFrame = f
 					a.frameCount++
 					a.fbSize.Set(f.Rect.Size())
 					a.info.Set(fmt.Sprintf("%s %d×%d", a.name, f.Rect.Dx(), f.Rect.Dy()))
@@ -1397,8 +1414,13 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 						a.displayMove = false
 						a.applyScale()
 					}
+					if first {
+						a.shoot()
+					}
 				}
 			}
+			// grab 先取走还没显示的帧再截图，会话窗口最小化时截图也是最新的。
+			grab := func() *image.RGBA { take(); return thumbRGBA(a.lastFrame) }
 			if hp {
 				// 解码 goroutine 独占解码器；channel 关闭（Remote 关闭）后释放它并退出。
 				slot := &latestFrame{}
@@ -1407,12 +1429,16 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 						return
 					}
 					if size := slot.show(a.bitmap); size != (image.Point{}) {
+						if a.fbSize.Peek().X == 0 {
+							defer a.shoot()
+						}
 						a.frameCount++
 						// 4b 里解码尺寸等于布局像素尺寸；4c 降分辨率后鼠标坐标换算要另行处理。
 						a.fbSize.Set(size)
 						a.info.Set(fmt.Sprintf("%s %d×%d", a.name, size.X, size.Y))
 					}
 				}
+				grab = func() *image.RGBA { takeVideo(); return slot.thumb() }
 				diag := a.hpDiag
 				hwi, _ := dec.(hwInfoer)
 				go func() {
@@ -1438,6 +1464,12 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 					}
 				}()
 			}
+			a.startShots(homeCtx, func() *image.RGBA { return grab() }, func(img *image.RGBA) {
+				if entries[p.ID] == entry {
+					shots[p.ID] = ui.NewBitmap(img)
+					notify()
+				}
+			})
 			if as, ok := r.(audioSource); ok && hp {
 				go runAudio(as.Audio(), a.hpDiag)
 			}
@@ -1561,6 +1593,9 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 					})
 				}, func() {
 					if entries[p.ID] == entry {
+						if a := entry.session; a != nil && !a.closed {
+							a.shoot() // 断开前再截一张，卡片保留最后的画面
+						}
 						remove(p.ID)
 						entry.close()
 					}
@@ -1587,6 +1622,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 					}
 					if result.err != nil {
 						result.close()
+						failed[p.ID] = true
 						if forTransfer {
 							remove(p.ID)
 							errText.Set(locales.ConnectionFailed(p.Title() + " · " + result.err.Error()))
@@ -1696,6 +1732,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}
 			entry := &connectionEntry{transfer: forTransfer}
 			entries[id] = entry
+			delete(failed, id)
 			notify()
 			errText.Set("")
 			if !p.SavePassword {
@@ -1768,6 +1805,8 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				sel.Set("")
 			}
 			delSecret(id)
+			delete(shots, id)
+			delete(failed, id)
 			persist()
 			deleting.Set("")
 		}
@@ -1777,12 +1816,20 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			edit:      openEdit,
 			duplicate: duplicate,
 			remove:    func(id string) { deleting.Set(id) },
-			connected: func(id string) bool { changed.Get(); return entries[id].connected() },
-			connecting: func(id string) bool {
+			status: func(id string) cardStatus {
 				changed.Get()
 				e := entries[id]
-				return e != nil && (e.result == nil || e.result.Peek() == nil)
+				switch {
+				case e.connected():
+					return cardConnected
+				case e != nil && (e.result == nil || e.result.Peek() == nil):
+					return cardConnecting
+				case e != nil || failed[id]:
+					return cardError
+				}
+				return cardIdle
 			},
+			shot: func(id string) *ui.Bitmap { changed.Get(); return shots[id] },
 		}
 
 		if tray != nil {

@@ -155,7 +155,9 @@
   "uploadInProgress": "正在上传…",
   "downloadInProgress": "正在下载…",
   "uploadWaitingConfirm": "等待 Mac 确认…",
-  "inSession": "正在远程",
+  "inSession": "已连接",
+  "statusIdle": "未连接",
+  "statusError": "错误",
   "disconnectAndQuit": "断开并退出",
   "confirmQuitSessions": "当前有 {count} 个会话，断开并退出？"
 }

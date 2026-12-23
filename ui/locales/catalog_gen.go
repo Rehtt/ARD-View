@@ -2446,14 +2446,50 @@ func (msgs Messages) UploadWaitingConfirm() string {
 
 // InSession says "Connected"
 // in the language the app shows.
+//
+// Status on a saved device card with a session open.
 func InSession() string {
 	return Catalog.Say("inSession", nil)
 }
 
 // InSession says "Connected"
 // in the language of msgs.
+//
+// Status on a saved device card with a session open.
 func (msgs Messages) InSession() string {
 	return Catalog.Format(msgs.locale, "inSession", nil)
+}
+
+// StatusIdle says "Not connected"
+// in the language the app shows.
+//
+// Status on a saved device card with no session.
+func StatusIdle() string {
+	return Catalog.Say("statusIdle", nil)
+}
+
+// StatusIdle says "Not connected"
+// in the language of msgs.
+//
+// Status on a saved device card with no session.
+func (msgs Messages) StatusIdle() string {
+	return Catalog.Format(msgs.locale, "statusIdle", nil)
+}
+
+// StatusError says "Error"
+// in the language the app shows.
+//
+// Status on a saved device card whose last connection failed or dropped.
+func StatusError() string {
+	return Catalog.Say("statusError", nil)
+}
+
+// StatusError says "Error"
+// in the language of msgs.
+//
+// Status on a saved device card whose last connection failed or dropped.
+func (msgs Messages) StatusError() string {
+	return Catalog.Format(msgs.locale, "statusError", nil)
 }
 
 // DisconnectAndQuit says "Disconnect and quit"
