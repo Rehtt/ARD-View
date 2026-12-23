@@ -2476,6 +2476,24 @@ func (msgs Messages) StatusIdle() string {
 	return Catalog.Format(msgs.locale, "statusIdle", nil)
 }
 
+// UseShotCover says "Use desktop screenshot as cover"
+// in the language the app shows.
+//
+// Checkbox in a device's settings: show the last screenshot of its session
+// on its card, and keep it on disk.
+func UseShotCover() string {
+	return Catalog.Say("useShotCover", nil)
+}
+
+// UseShotCover says "Use desktop screenshot as cover"
+// in the language of msgs.
+//
+// Checkbox in a device's settings: show the last screenshot of its session
+// on its card, and keep it on disk.
+func (msgs Messages) UseShotCover() string {
+	return Catalog.Format(msgs.locale, "useShotCover", nil)
+}
+
 // StatusError says "Error"
 // in the language the app shows.
 //

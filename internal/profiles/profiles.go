@@ -40,12 +40,14 @@ type Profile struct {
 	VirtualDisplay bool `json:"virtualDisplay"`
 	Scale          int  `json:"scale"` // 缩放选项下标：0 100%，1 75%，2 50%，3 适应窗口
 	// HPResolution 高性能会话和虚拟显示器会话的分辨率选项下标：0 跟随窗口，其余见 ui 的选项表；上限由 ui 校验，本包只拒绝负数。
-	HPResolution int       `json:"hpResolution"`
-	ViewMode     int       `json:"viewMode,omitempty"`   // 0 普通窗口，1 窗口化全屏，2 全屏
-	WindowSize   string    `json:"windowSize,omitempty"` // remember 记住大小和位置（默认），fixed 固定大小，maximized 最大化
-	WindowWidth  int       `json:"windowWidth,omitempty"`
-	WindowHeight int       `json:"windowHeight,omitempty"`
-	LastUsed     time.Time `json:"lastUsed,omitzero"`
+	HPResolution int    `json:"hpResolution"`
+	ViewMode     int    `json:"viewMode,omitempty"`   // 0 普通窗口，1 窗口化全屏，2 全屏
+	WindowSize   string `json:"windowSize,omitempty"` // remember 记住大小和位置（默认），fixed 固定大小，maximized 最大化
+	WindowWidth  int    `json:"windowWidth,omitempty"`
+	WindowHeight int    `json:"windowHeight,omitempty"`
+	// NoShotCover 为真时设备卡片不用会话截图作封面，也不把截图存到磁盘；默认 false，使用截图。
+	NoShotCover bool      `json:"noShotCover,omitempty"`
+	LastUsed    time.Time `json:"lastUsed,omitzero"`
 }
 
 const (

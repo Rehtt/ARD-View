@@ -1157,6 +1157,39 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 
 		dialCtx, cancelDial := context.WithCancel(context.Background())
 		viewGone := false
+		// coverOn 报告设备是否用截图作封面。
+		coverOn := func(id string) bool {
+			p, ok := find(id)
+			return ok && !p.NoShotCover
+		}
+		// 读取配置失败时这次运行什么都不写盘，截图也一样。
+		shotFiles, _ := store.(shotStore)
+		if loadErr != nil {
+			shotFiles = nil
+		}
+		shotW := newShotWriter(shotFiles)
+		if shotFiles != nil {
+			// 读回上次运行留下的截图；这期间已经有新截图的设备不覆盖。
+			for _, p := range data.Profiles {
+				if p.NoShotCover {
+					continue
+				}
+				go func() {
+					b, _ := shotFiles.LoadShot(p.ID)
+					img := decodeShot(b)
+					if img == nil {
+						return
+					}
+					c.Post(func() {
+						if viewGone || shots[p.ID] != nil || !coverOn(p.ID) {
+							return
+						}
+						shots[p.ID] = ui.NewBitmap(img)
+						notify()
+					})
+				}()
+			}
+		}
 		// onSystemKey 是低级钩子的回调，由 Windows 在安装钩子的主线程上同步调用，
 		// 所以可以直接读写 a.keys 和 a.queue。不满足条件时立刻放行，不调用 filter.Handle。
 		onSystemKey := func(ev winhook.Event) (uint16, bool) {
@@ -1301,6 +1334,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			if a := transfer.Peek(); a != nil {
 				closeTransfer(a)
 			}
+			shotW.close()
 			close(saver.done)
 			select { // 等最后一次写盘完成，最多 2 秒
 			case <-saverDone:
@@ -1465,8 +1499,9 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				}()
 			}
 			a.startShots(homeCtx, func() *image.RGBA { return grab() }, func(img *image.RGBA) {
-				if entries[p.ID] == entry {
+				if entries[p.ID] == entry && coverOn(p.ID) {
 					shots[p.ID] = ui.NewBitmap(img)
+					shotW.put(p.ID, img)
 					notify()
 				}
 			})
@@ -1796,6 +1831,11 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}
 			list.Set(next)
 			persist()
+			if p.NoShotCover { // 关掉封面后内存和磁盘上的截图都不留
+				delete(shots, p.ID)
+				shotW.put(p.ID, nil)
+				notify()
+			}
 			editing.Set(nil)
 		}
 		deleteProfile := func(id string) {
@@ -1806,6 +1846,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}
 			delSecret(id)
 			delete(shots, id)
+			shotW.put(id, nil)
 			delete(failed, id)
 			persist()
 			deleting.Set("")

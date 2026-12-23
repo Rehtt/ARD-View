@@ -157,6 +157,7 @@
   "uploadWaitingConfirm": "等待 Mac 确认…",
   "inSession": "已连接",
   "statusIdle": "未连接",
+  "useShotCover": "使用桌面截图作为封面",
   "statusError": "错误",
   "disconnectAndQuit": "断开并退出",
   "confirmQuitSessions": "当前有 {count} 个会话，断开并退出？"

@@ -902,6 +902,10 @@
   "@statusIdle": {
     "description": "Status on a saved device card with no session."
   },
+  "useShotCover": "Use desktop screenshot as cover",
+  "@useShotCover": {
+    "description": "Checkbox in a device's settings: show the last screenshot of its session on its card, and keep it on disk."
+  },
   "statusError": "Error",
   "@statusError": {
     "description": "Status on a saved device card whose last connection failed or dropped."

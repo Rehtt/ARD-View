@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"bytes"
 	"image"
+	"image/jpeg"
+	"sync"
 	"time"
 
 	"github.com/Rehtt/ard-view/decode"
@@ -111,4 +114,102 @@ func (a *activeSession) startShots(c *ui.Context, grab func() *image.RGBA, onSho
 		}
 		a.cancelShot = c.After(thumbInterval, a.shoot)
 	}
+}
+
+// shotStore 是 Store 可选实现的接口：把设备卡片的截图存到磁盘，重启后还能显示。
+// 这些方法都不在主线程调用。
+type shotStore interface {
+	LoadShot(id string) ([]byte, error) // 没有时返回空数据或错误
+	SaveShot(id string, jpeg []byte) error
+	DeleteShot(id string) error
+}
+
+// shotWriter 在后台 goroutine 里把截图编码成 JPEG 并写盘。每台设备只保留最新的一次操作，
+// 图为 nil 表示删除。store 为 nil 时什么也不做。
+type shotWriter struct {
+	store   shotStore
+	mu      sync.Mutex
+	pending map[string]*image.RGBA
+	wake    chan struct{} // 容量 1
+	done    chan struct{}
+	stopped chan struct{}
+}
+
+func newShotWriter(store shotStore) *shotWriter {
+	w := &shotWriter{
+		store: store, pending: make(map[string]*image.RGBA),
+		wake: make(chan struct{}, 1), done: make(chan struct{}), stopped: make(chan struct{}),
+	}
+	if store == nil {
+		return w
+	}
+	go func() {
+		defer close(w.stopped)
+		for {
+			select {
+			case <-w.done:
+				w.flush()
+				return
+			case <-w.wake:
+				w.flush()
+			}
+		}
+	}()
+	return w
+}
+
+// put 登记一次写入（img 不为 nil）或删除（img 为 nil）。img 交出后不能再改动。
+func (w *shotWriter) put(id string, img *image.RGBA) {
+	if w.store == nil {
+		return
+	}
+	w.mu.Lock()
+	w.pending[id] = img
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// flush 写出登记的操作，出错忽略：截图丢了只是卡片回到默认背景。
+func (w *shotWriter) flush() {
+	w.mu.Lock()
+	ops := w.pending
+	w.pending = make(map[string]*image.RGBA)
+	w.mu.Unlock()
+	for id, img := range ops {
+		if img == nil {
+			_ = w.store.DeleteShot(id)
+			continue
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err == nil {
+			_ = w.store.SaveShot(id, buf.Bytes())
+		}
+	}
+}
+
+// close 写出剩下的操作后停止，最多等 2 秒。
+func (w *shotWriter) close() {
+	if w.store == nil {
+		return
+	}
+	close(w.done)
+	select {
+	case <-w.stopped:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+// decodeShot 把磁盘上的截图解码成位图用的图像，数据损坏时返回 nil。
+func decodeShot(data []byte) image.Image {
+	if len(data) == 0 {
+		return nil
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return img
 }

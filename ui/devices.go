@@ -157,8 +157,9 @@ type editForm struct {
 	isNew                             bool
 	name, host, port, user, pw        *ui.Signal[string]
 	save                              *ui.Signal[bool]
-	quality, scale, hpRes             *ui.Signal[int] // hpRes 是 hpResChoices 下标
-	codec                             *ui.Signal[int] // 编码：0 H.264，1 HEVC；仅高性能画质使用
+	cover                             *ui.Signal[bool] // 使用桌面截图作为封面
+	quality, scale, hpRes             *ui.Signal[int]  // hpRes 是 hpResChoices 下标
+	codec                             *ui.Signal[int]  // 编码：0 H.264，1 HEVC；仅高性能画质使用
 	err                               *ui.Signal[string]
 }
 
@@ -183,6 +184,7 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 		hpRes:   ui.NewSignal(hpResIndex(p.HPResolution)),
 		quality: ui.NewSignal(0), err: ui.NewSignal(""),
 		codec: ui.NewSignal(0),
+		cover: ui.NewSignal(!p.NoShotCover),
 	}
 	switch {
 	case p.HighPerformance:
@@ -237,6 +239,7 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	p.HPResolution = hpResIndex(f.hpRes.Peek())
 	// 编码只在高性能时可选；其他画质保留原值。
 	p.HEVC = f.codec.Peek() == 1
+	p.NoShotCover = !f.cover.Peek()
 	return p, ""
 }
 
@@ -285,6 +288,7 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 			ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
 		})
 		ui.Checkbox(f.save, locales.SavePassword())
+		ui.Checkbox(f.cover, locales.UseShotCover())
 		ui.Divider()
 		ui.Text(locales.Quality).Style(s.FontWeight(s.Bold))
 		// 按文案宽度分配空间，长选项在窄窗口中可以换行。
