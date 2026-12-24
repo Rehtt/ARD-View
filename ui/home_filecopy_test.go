@@ -73,7 +73,7 @@ func TestHomeTransferPasswordAndCardActivation(t *testing.T) {
 		if wantErr != nil {
 			reply <- func() (Remote, error) { return nil, wantErr }
 			until(t, tt, "连接失败", func() bool { return tt.HasExactText(locales.ConnectionFailed(p.Title() + " · " + wantErr.Error())) })
-			if tt.HasExactText(locales.FileTransferTitle()) || !tt.HasExactText(locales.NoCredentials()) {
+			if tt.HasExactText(locales.FileTransferTitle()) || !tt.HasExactText(p.Host) || !tt.HasExactText(locales.StatusError()) {
 				t.Fatalf("失败后应留在首页：%q", tt.Texts())
 			}
 			continue

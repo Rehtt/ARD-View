@@ -740,8 +740,8 @@ func TestSessionStats(t *testing.T) {
 	nextTick := func() {
 		t.Helper()
 		remaining, ok := tt.NextTimer()
-		if !ok || tt.Timers() != 1 {
-			t.Fatalf("期望一个统计定时器，实际：%d", tt.Timers())
+		if !ok || tt.Timers() > 2 { // 统计定时器，以及第一帧之后的卡片截图定时器
+			t.Fatalf("期望只有统计和截图定时器，实际：%d", tt.Timers())
 		}
 		tt.Advance(remaining)
 	}
@@ -1319,8 +1319,8 @@ func TestSessionSpeedAndToggles(t *testing.T) {
 	nextTick := func() {
 		t.Helper()
 		remaining, ok := tt.NextTimer()
-		if !ok || tt.Timers() != 1 {
-			t.Fatalf("期望一个统计定时器，实际：%d", tt.Timers())
+		if !ok || tt.Timers() > 2 { // 统计定时器，以及第一帧之后的卡片截图定时器
+			t.Fatalf("期望只有统计和截图定时器，实际：%d", tt.Timers())
 		}
 		tt.Advance(remaining)
 	}
@@ -2086,8 +2086,8 @@ func TestCardTitleUsesName(t *testing.T) {
 	p := devProfile()
 	p.Name = "办公室"
 	tt, _, _ := setupWith(t, newFakeStore(p))
-	if !tt.HasExactText("办公室") || tt.HasExactText("mac.local") {
-		t.Fatalf("卡片应以名称为标题，实际：%q", tt.Texts())
+	if !tt.HasExactText("办公室") || !tt.HasExactText("mac.local") {
+		t.Fatalf("卡片应以名称为标题、地址为第二行，实际：%q", tt.Texts())
 	}
 }
 
@@ -2140,7 +2140,7 @@ func TestEditRename(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasExactText("书房") || tt.HasExactText("mac.local") {
+	if !tt.HasExactText("书房") || tt.HasExactText("alice") {
 		t.Fatalf("标题应变为书房，实际：%q", tt.Texts())
 	}
 	untilSaved(t, tt, st, "保存名称", func(d profiles.Data) bool { return len(d.Profiles) == 1 && d.Profiles[0].Name == "书房" })
@@ -2212,9 +2212,6 @@ func TestDuplicate(t *testing.T) {
 	menuPick(t, tt, "mac.local", "复制")
 	if !tt.HasExactText("mac.local 副本") {
 		t.Fatalf("应出现副本，实际：%q", tt.Texts())
-	}
-	if !tt.HasExactText("无凭据") {
-		t.Fatalf("副本应无凭据，实际：%q", tt.Texts())
 	}
 	d := untilSaved(t, tt, st, "保存副本", func(d profiles.Data) bool { return len(d.Profiles) == 2 })
 	if d.Profiles[0].ID == d.Profiles[1].ID || d.Profiles[1].SavePassword || !d.Profiles[1].LastUsed.IsZero() {

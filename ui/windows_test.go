@@ -232,7 +232,7 @@ func TestCloseSessionWindowDisconnects(t *testing.T) {
 	if len(tt.windows) != 0 {
 		t.Fatalf("窗口数 %d，期望 0", len(tt.windows))
 	}
-	if tt.home.HasText(locales.InSession()) {
+	if tt.home.HasText(locales.InSession()) || tt.home.HasExactText(locales.StatusError()) || !tt.home.HasExactText(locales.StatusIdle()) {
 		t.Fatalf("不应再显示 %q：%q", locales.InSession(), tt.home.Texts())
 	}
 	// 可以再次连接。

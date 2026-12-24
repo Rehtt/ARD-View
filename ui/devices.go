@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"image"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/ui/locales"
@@ -18,11 +20,48 @@ var cardGradient = ui.LinearGradient{Angle: 135, Oklab: true, Stops: []ui.Gradie
 	{Color: s.Hex("#c2185b"), At: 1},
 }}
 
+// cardStatus 是设备卡片左上角显示的连接状态。
+type cardStatus int
+
+const (
+	cardIdle       cardStatus = iota // 未连接
+	cardConnecting                   // 正在连接
+	cardConnected                    // 已连接
+	cardError                        // 上一次连接失败或意外断开
+)
+
+func (st cardStatus) text() string {
+	switch st {
+	case cardConnecting:
+		return locales.Connecting()
+	case cardConnected:
+		return locales.InSession()
+	case cardError:
+		return locales.StatusError()
+	}
+	return locales.StatusIdle()
+}
+
+// color 是状态小点的颜色：灰色未连接（含正在连接），绿色已连接，红色错误。
+func (st cardStatus) color() s.Color {
+	switch st {
+	case cardConnected:
+		return s.Hex("#22c55e")
+	case cardError:
+		return s.Hex("#ef4444")
+	}
+	return s.Hex("#9ca3af")
+}
+
+// folderIcon 是卡片右上角传输文件按钮的图标。
+var folderIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.4a1.5 1.5 0 0 1 1.2.6L11.5 7.5h8A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>`))
+
 // cardActions 是卡片和它的右键菜单触发的操作，参数是设备 ID。
 type cardActions struct {
 	connect, edit, duplicate, remove func(id string)
 	transfer                         func(id string)
-	connected, connecting            func(id string) bool // 该设备是否正在连接
+	status                           func(id string) cardStatus
+	shot                             func(id string) *ui.Bitmap // 会话的最新截图，没有时为 nil
 }
 
 // matchProfile 判断 p 的 Title、Host、User 是否包含 q（q 已转小写）。
@@ -36,13 +75,22 @@ func matchProfile(p profiles.Profile, q string) bool {
 }
 
 // deviceCard 构建网格里一张设备卡片。卡片的无障碍名称由 GridView 的 ItemLabel 给出（Title）。
+// 会话有截图后背景换成截图，指针移入时截图压暗一半。名称一直显示，地址只在指针移入时显示。
 func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
-	secondLine := locales.NoCredentials()
-	if p.SavePassword {
-		secondLine = p.User
+	// 第二行是地址；没有起名时标题已经是地址，改为显示用户名。
+	secondLine := p.Host
+	if p.Name == "" {
+		secondLine = locales.NoCredentials()
+		if p.SavePassword {
+			secondLine = p.User
+		}
 	}
-	r.Element().Style(
-		ui.GradientFill(cardGradient), s.Radius(12), s.Padding(12),
+	hasShot := func() bool { return act.shot(p.ID) != nil }
+	pill := s.Of(s.Background(s.RGBA(0, 0, 0, 0.45)), s.Radius(999))
+	fade := ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 320 * time.Millisecond}})
+	cover := s.Of(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0))
+	r.Element().Group().Style(
+		ui.GradientFill(cardGradient), s.Radius(12), s.Padding(8), s.Overflow(s.Clip),
 		s.Align(s.Stretch), s.Justify(s.SpaceBetween), s.TextColor(s.RGB(255, 255, 255)),
 	).ContextMenu(func(m *ui.Menu) {
 		m.Item(locales.Connect()).OnClick(func() { act.connect(p.ID) })
@@ -51,25 +99,52 @@ func deviceCard(p profiles.Profile, r ui.ListRow, act cardActions) {
 		m.Item(locales.Duplicate()).OnClick(func() { act.duplicate(p.ID) })
 		m.Item(locales.DeleteEllipsis()).OnClick(func() { act.remove(p.ID) })
 	})
-	ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-		ui.Text("Mac").Style(
-			s.FontSize(11), s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(2, 6), s.Radius(4),
-		)
-		ui.Spacer()
-		ui.Show(func() bool { return act.connecting(p.ID) }, func() {
-			ui.Text(locales.Connecting)
-		})
-		ui.Show(func() bool { return act.connected(p.ID) }, func() { ui.Text(locales.InSession) })
-		ui.Button(locales.TransferFiles).Style(
-			s.FontSize(11), s.TextColor(s.RGB(255, 255, 255)),
-			s.Background(s.RGBA(0, 0, 0, 0.35)), s.Padding(4, 8), s.Radius(4),
-		).OnClick(func() { act.transfer(p.ID) })
+	ui.Show(hasShot, func() {
+		ui.Image(func() ui.ImageSource {
+			if b := act.shot(p.ID); b != nil {
+				return b
+			}
+			return blankShot // 截图清掉后、Show 卸载前可能再读一次
+		}).Fit(ui.Cover).Label(locales.RemoteScreen()).IgnoreInput(true).Style(cover)
+		ui.Box().IgnoreInput(true).Style(cover, s.Background(s.RGBA(0, 0, 0, 0.5)), s.Opacity(0), s.GroupHover(s.Opacity(1)), fade)
 	})
-	ui.Column().Children(func() {
-		ui.Text(p.Title()).Style(s.FontWeight(s.Bold), s.NoWrap(true), s.Ellipsis("…"))
-		ui.Text(secondLine).Style(s.FontSize(12), s.NoWrap(true), s.Ellipsis("…"))
+	// 指针不在卡片上时，底部一层淡的黑色渐变衬住名称；移入后淡出，有截图的卡片由整张压暗接替。
+	ui.Box().IgnoreInput(true).Style(
+		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(64),
+		ui.GradientFill(cardScrim), s.GroupHover(s.Opacity(0)), fade,
+	)
+	ui.Row().Style(s.Align(s.Center), s.Gap(6), s.ZIndex(1)).Children(func() {
+		ui.Row().Style(pill, s.Align(s.Center), s.Gap(5), s.Padding(2, 7)).Children(func() {
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(func() s.Color { return act.status(p.ID).color() }))
+			ui.Text(func() string { return act.status(p.ID).text() }).Style(s.FontSize(11), s.NoWrap(true))
+		})
+		ui.Spacer()
+		ui.Button("").Label(locales.TransferFiles()).Tooltip(locales.TransferFiles()).Style(
+			pill, s.TextColor(s.RGB(255, 255, 255)), s.Padding(4), s.BorderWidth(0), s.Hover(s.Background(s.RGBA(0, 0, 0, 0.65))),
+			// 平时隐藏，指针移入卡片或键盘焦点落到按钮上时显示。
+			s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), fade,
+		).OnClick(func() { act.transfer(p.ID) }).Children(func() {
+			ui.Icon(folderIcon).Style(s.Width(16), s.Height(16))
+		})
+	})
+	// 名称一直显示在左下角：平时整块下移一行，把第二行推到卡片外并隐藏；
+	// 指针移入后上移回原位，第二行随之从下往上淡入。
+	slide := ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 320 * time.Millisecond}})
+	shadow := ui.TextShadow(0, 1, 3, s.RGBA(0, 0, 0, 0.6)) // 亮的截图上也看得清
+	ui.Column().Style(s.ZIndex(1), s.Translate(0, cardSecondLine), s.GroupHover(s.Translate(0, 0)), slide).Children(func() {
+		ui.Text(p.Title()).Style(s.FontWeight(s.Bold), s.NoWrap(true), s.Ellipsis("…"), shadow)
+		ui.Text(secondLine).Style(
+			s.FontSize(12), s.Height(cardSecondLine), s.NoWrap(true), s.Ellipsis("…"), shadow,
+			s.Opacity(0), s.GroupHover(s.Opacity(1)), slide,
+		)
 	})
 }
+
+// cardSecondLine 是卡片第二行的高度，也是名称在指针移入时上移的距离。
+const cardSecondLine = 17
+
+// blankShot 是截图不可用时的占位图。
+var blankShot = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 
 // 最后一项为空，表示自定义宽高。
 var windowPresets = []string{"960×640", "1280×720", "1366×768", "1600×900", "1920×1080", "2560×1440", "3840×2160", ""}
@@ -82,8 +157,9 @@ type editForm struct {
 	isNew                             bool
 	name, host, port, user, pw        *ui.Signal[string]
 	save                              *ui.Signal[bool]
-	quality, scale, hpRes             *ui.Signal[int] // hpRes 是 hpResChoices 下标
-	codec                             *ui.Signal[int] // 编码：0 H.264，1 HEVC；仅高性能画质使用
+	cover                             *ui.Signal[bool] // 使用桌面截图作为封面
+	quality, scale, hpRes             *ui.Signal[int]  // hpRes 是 hpResChoices 下标
+	codec                             *ui.Signal[int]  // 编码：0 H.264，1 HEVC；仅高性能画质使用
 	err                               *ui.Signal[string]
 }
 
@@ -108,6 +184,7 @@ func newEditForm(p profiles.Profile, isNew bool) *editForm {
 		hpRes:   ui.NewSignal(hpResIndex(p.HPResolution)),
 		quality: ui.NewSignal(0), err: ui.NewSignal(""),
 		codec: ui.NewSignal(0),
+		cover: ui.NewSignal(!p.NoShotCover),
 	}
 	switch {
 	case p.HighPerformance:
@@ -162,6 +239,7 @@ func (f *editForm) validate() (profiles.Profile, string) {
 	p.HPResolution = hpResIndex(f.hpRes.Peek())
 	// 编码只在高性能时可选；其他画质保留原值。
 	p.HEVC = f.codec.Peek() == 1
+	p.NoShotCover = !f.cover.Peek()
 	return p, ""
 }
 
@@ -210,6 +288,7 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 			ui.TextInput(f.pw).Password(true).Placeholder(pwHint).Label(locales.Password())
 		})
 		ui.Checkbox(f.save, locales.SavePassword())
+		ui.Checkbox(f.cover, locales.UseShotCover())
 		ui.Divider()
 		ui.Text(locales.Quality).Style(s.FontWeight(s.Bold))
 		// 按文案宽度分配空间，长选项在窄窗口中可以换行。
@@ -337,3 +416,10 @@ func askDialog(f *askForm, panel ui.Element, onConnect, onCancel func()) {
 		ui.PrimaryButton(locales.Connect()).OnClick(onConnect)
 	})
 }
+
+// cardScrim 是卡片底部衬托名称的渐变：上端透明，下端半透明黑。
+var cardScrim = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+	{Color: s.RGBA(0, 0, 0, 0), At: 0},
+	{Color: s.RGBA(0, 0, 0, 0.14), At: 0.45}, // 起始段放缓，避免上沿出现明显的分界
+	{Color: s.RGBA(0, 0, 0, 0.5), At: 1},
+}}

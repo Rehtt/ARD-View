@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 
 	"github.com/Rehtt/ard-view/internal/profiles"
@@ -77,4 +78,58 @@ func (f *fileStore) SetPassword(id, password string) error {
 
 func (f *fileStore) DeletePassword(id string) error {
 	return mygo.Secrets.Delete(secretKey(id))
+}
+
+// shotPath 返回设备截图的文件路径。ID 只接受字母、数字、- 和 _，
+// 防止被改过的配置文件把路径带到截图目录之外。
+func (f *fileStore) shotPath(id string) (string, error) {
+	if f.pathEr != nil {
+		return "", f.pathEr
+	}
+	if id == "" {
+		return "", errors.New("empty device id")
+	}
+	for _, r := range id {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-', r == '_':
+		default:
+			return "", errors.New("invalid device id")
+		}
+	}
+	return filepath.Join(filepath.Dir(f.path), "shots", id+".jpg"), nil
+}
+
+func (f *fileStore) LoadShot(id string) ([]byte, error) {
+	p, err := f.shotPath(id)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+}
+
+// SaveShot 先写临时文件再改名，读到的总是完整的图。
+func (f *fileStore) SaveShot(id string, jpeg []byte) error {
+	p, err := f.shotPath(id)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, jpeg, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func (f *fileStore) DeleteShot(id string) error {
+	p, err := f.shotPath(id)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

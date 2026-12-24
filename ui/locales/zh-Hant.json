@@ -155,7 +155,10 @@
   "uploadInProgress": "正在上傳…",
   "downloadInProgress": "正在下載…",
   "uploadWaitingConfirm": "等待 Mac 確認…",
-  "inSession": "正在遠端控制",
+  "inSession": "已連線",
+  "statusIdle": "未連線",
+  "useShotCover": "使用桌面截圖作為封面",
+  "statusError": "錯誤",
   "disconnectAndQuit": "中斷並結束",
   "confirmQuitSessions": "目前有 {count} 個工作階段，中斷並結束？"
 }
