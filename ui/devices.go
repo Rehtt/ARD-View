@@ -405,15 +405,19 @@ func newAskForm(p profiles.Profile, transfer bool) *askForm {
 	return &askForm{p: p, transfer: transfer, pw: ui.NewSignal(""), save: ui.NewSignal(p.SavePassword)}
 }
 
+const passwordDialogWidth = 380
+
 // askDialog 构建输入密码对话框的内容。
 func askDialog(f *askForm, panel ui.Element, onConnect, onCancel func()) {
-	panel.Label(locales.EnterPassword()).Style(s.Width(340), s.Gap(8))
-	ui.Text(f.p.Title()).Style(s.FontWeight(s.Bold))
+	panel.Label(locales.EnterPassword()).Style(s.Padding(20), s.Gap(12))
+	title := f.p.Title()
+	ui.Text(title).Tooltip(title).Style(s.FontSize(16), s.FontWeight(s.Bold), s.MaxLines(1))
 	ui.TextInput(f.pw).Password(true).Placeholder(locales.Password()).OnSubmit(onConnect).Label(locales.Password()).Focus()
 	ui.Checkbox(f.save, locales.SavePassword())
-	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-		ui.Button(locales.Cancel()).OnClick(onCancel)
-		ui.PrimaryButton(locales.Connect()).OnClick(onConnect)
+	ui.Row().Style(s.Grow(1), s.Align(s.End), s.Justify(s.End), s.Gap(8)).Children(func() {
+		buttonSize := s.Of(s.Width(88), s.Height(34))
+		ui.Button(locales.Cancel()).Style(buttonSize).OnClick(onCancel)
+		ui.PrimaryButton(locales.Connect()).Style(buttonSize).OnClick(onConnect)
 	})
 }
 

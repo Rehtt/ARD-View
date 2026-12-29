@@ -1712,9 +1712,9 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				nextPrompt()
 				return
 			}
-			opts := mygo.WindowOptions{Title: locales.EnterPassword(), Width: 380, Height: 220, UseContentSize: true}
+			opts := mygo.WindowOptions{Title: locales.EnterPassword(), Width: passwordDialogWidth, Height: 192, UseContentSize: true}
 			entry.window = open(opts, func(w sessionWindow) {
-				panel := ui.Column().Style(s.Padding(16))
+				panel := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
 				panel.Children(func() {
 					askDialog(f, panel, func() {
 						if f.submitted || entries[p.ID] != entry {
@@ -1918,6 +1918,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				editDialog(f, panel, func() { saveEdit(f) }, func() { editing.Set(nil) })
 			})
 			ui.DialogFor(asking, func(f *askForm, panel ui.Element) {
+				panel.Style(s.Width(passwordDialogWidth), s.MaxWidth(s.Percent(100)))
 				askDialog(f, panel, func() {
 					f.submitted = true
 					asking.Set(nil)
