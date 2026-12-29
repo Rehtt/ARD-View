@@ -269,6 +269,9 @@ func TestTrayPasswordAndDialFailure(t *testing.T) {
 	}
 	reply <- func() (Remote, error) { return nil, errors.New("offline") }
 	until(t, tt, "原窗口显示拨号错误", func() bool { return w.view.HasText(locales.ConnectionFailed(p.Title() + " · offline")) })
+	if w.view.HasExactText(locales.ReenterPassword()) {
+		t.Fatal("网络错误不应提示重新输入密码")
+	}
 	if !tt.hidden || tt.home.HasText("offline") || len(st.setCalls()) != 0 || tt.home.HasText(locales.InSession()) {
 		t.Fatal("失败应留在远程窗口，且不保存密码")
 	}

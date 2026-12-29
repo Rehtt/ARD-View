@@ -1592,10 +1592,10 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}
 		}
 
-		// dialProfile 用 pw 拨号。saveAfter 为真时，连接成功后才保存密码。
-		dialProfile := func(p profiles.Profile, pw string, saveAfter, forTransfer bool) {
+		// 每次拨号都使用独立的取消上下文和解码器，连接成功后才保存密码。
+		runDial := func(entry *connectionEntry, p profiles.Profile, pw string, saveAfter bool) {
 			var opts session.Options
-			if forTransfer {
+			if entry.transfer {
 				opts.NoFramebufferRequests = true
 			} else {
 				opts = session.Options{
@@ -1606,36 +1606,8 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				}
 			}
 			errText.Set("")
-			entry := entries[p.ID]
 			ctx, cancel := context.WithCancel(dialCtx)
 			entry.cancel = cancel
-			if !forTransfer {
-				entry.result = ui.NewSignal[*dialResult](nil)
-				windowOpts := sessionWindowOptions(p)
-				entry.window = open(windowOpts, func(w sessionWindow) {
-					ui.DynamicOn(entry.result.Get, func(result *dialResult) {
-						if entries[p.ID] != entry {
-							return
-						}
-						switch {
-						case result == nil:
-							connectionStatus(p.Title(), nil, w.Close)
-						case result.err != nil:
-							connectionStatus(p.Title(), result.err, w.Close)
-						default:
-							start(result.remote, result.decoder, p, w, entry)
-						}
-					})
-				}, func() {
-					if entries[p.ID] == entry {
-						if a := entry.session; a != nil && !a.closed {
-							a.shoot() // 断开前再截一张，卡片保留最后的画面
-						}
-						remove(p.ID)
-						entry.close()
-					}
-				})
-			}
 			go func() {
 				result := &dialResult{}
 				if opts.HighPerformance {
@@ -1658,7 +1630,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 					if result.err != nil {
 						result.close()
 						failed[p.ID] = true
-						if forTransfer {
+						if entry.transfer {
 							remove(p.ID)
 							errText.Set(locales.ConnectionFailed(p.Title() + " · " + result.err.Error()))
 						} else {
@@ -1677,7 +1649,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 							q.SavePassword = true
 						}
 					})
-					if forTransfer {
+					if entry.transfer {
 						remove(p.ID)
 						r := result.remote
 						sender, ok := fileTransferSupported(r)
@@ -1705,8 +1677,50 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 			}()
 		}
 
+		dialProfile := func(p profiles.Profile, pw string, saveAfter bool) {
+			entry := entries[p.ID]
+			if !entry.transfer {
+				entry.result = ui.NewSignal[*dialResult](nil)
+				retryProfile := p
+				retryProfile.SavePassword = p.SavePassword || saveAfter
+				entry.window = open(sessionWindowOptions(p), func(w sessionWindow) {
+					ui.DynamicOn(entry.result.Get, func(result *dialResult) {
+						if entries[p.ID] != entry {
+							return
+						}
+						switch {
+						case result == nil:
+							connectionStatus(p, nil, w.Close, nil)
+						case result.err != nil:
+							connectionStatus(retryProfile, result.err, w.Close, func(password string, save bool) {
+								if entries[p.ID] != entry || entry.result.Peek() != result {
+									return
+								}
+								retryProfile.SavePassword = save
+								delete(failed, p.ID)
+								entry.result.Set(nil)
+								notify()
+								runDial(entry, p, password, save)
+							})
+						default:
+							start(result.remote, result.decoder, p, w, entry)
+						}
+					})
+				}, func() {
+					if entries[p.ID] == entry {
+						if a := entry.session; a != nil && !a.closed {
+							a.shoot() // 断开前再截一张，卡片保留最后的画面
+						}
+						remove(p.ID)
+						entry.close()
+					}
+				})
+			}
+			runDial(entry, p, pw, saveAfter)
+		}
+
 		askPassword := func(p profiles.Profile, entry *connectionEntry, fromTray bool) {
-			f := newAskForm(p, entry.transfer)
+			f := newAskForm(p)
 			if !fromTray {
 				prompts = append(prompts, f)
 				nextPrompt()
@@ -1722,7 +1736,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 						}
 						f.submitted = true
 						w.Close()
-						dialProfile(p, f.pw.Peek(), f.save.Peek(), false)
+						dialProfile(p, f.pw.Peek(), f.save.Peek())
 					}, w.Close)
 				})
 			}, func() {
@@ -1784,7 +1798,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 						askPassword(p, entry, fromTray)
 						return
 					}
-					dialProfile(p, pw, false, forTransfer)
+					dialProfile(p, pw, false)
 				})
 			}()
 		}
@@ -1922,7 +1936,7 @@ func app(dial Dialer, store Store, main mainWindow, open openSessionWindow, crea
 				askDialog(f, panel, func() {
 					f.submitted = true
 					asking.Set(nil)
-					dialProfile(f.p, f.pw.Peek(), f.save.Peek(), f.transfer)
+					dialProfile(f.p, f.pw.Peek(), f.save.Peek())
 				}, func() { asking.Set(nil) })
 			})
 			ui.DialogFor(confirmQuit, func(prompt closePrompt, panel ui.Element) {

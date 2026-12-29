@@ -974,6 +974,22 @@ func (msgs Messages) EnterPassword() string {
 	return Catalog.Format(msgs.locale, "enterPassword", nil)
 }
 
+// ReenterPassword says "Re-enter password"
+// in the language the app shows.
+//
+// Button to retry a rejected connection with a new password.
+func ReenterPassword() string {
+	return Catalog.Say("reenterPassword", nil)
+}
+
+// ReenterPassword says "Re-enter password"
+// in the language of msgs.
+//
+// Button to retry a rejected connection with a new password.
+func (msgs Messages) ReenterPassword() string {
+	return Catalog.Format(msgs.locale, "reenterPassword", nil)
+}
+
 // FollowWindow says "Follow window"
 // in the language the app shows.
 //

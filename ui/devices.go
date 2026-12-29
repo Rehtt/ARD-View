@@ -396,13 +396,12 @@ func editDialog(f *editForm, panel ui.Element, onSave, onCancel func()) {
 type askForm struct {
 	submitted bool
 	p         profiles.Profile
-	transfer  bool
 	pw        *ui.Signal[string]
 	save      *ui.Signal[bool]
 }
 
-func newAskForm(p profiles.Profile, transfer bool) *askForm {
-	return &askForm{p: p, transfer: transfer, pw: ui.NewSignal(""), save: ui.NewSignal(p.SavePassword)}
+func newAskForm(p profiles.Profile) *askForm {
+	return &askForm{p: p, pw: ui.NewSignal(""), save: ui.NewSignal(p.SavePassword)}
 }
 
 const passwordDialogWidth = 380

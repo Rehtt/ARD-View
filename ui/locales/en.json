@@ -250,6 +250,10 @@
   "@enterPassword": {
     "description": "Password dialog name."
   },
+  "reenterPassword": "Re-enter password",
+  "@reenterPassword": {
+    "description": "Button to retry a rejected connection with a new password."
+  },
   "followWindow": "Follow window",
   "@followWindow": {
     "description": "Resolution option."

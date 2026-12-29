@@ -2,7 +2,9 @@ package ui
 
 import (
 	"context"
+	"errors"
 
+	"github.com/Rehtt/ard-view/internal/auth/rsa1"
 	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/ui/locales"
 	"github.com/egoist/mygo"
@@ -101,16 +103,31 @@ func (r *dialResult) close() {
 	}
 }
 
-func connectionStatus(title string, err error, closeWindow func()) {
+func connectionStatus(p profiles.Profile, err error, closeWindow func(), retry func(string, bool)) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(12)).Children(func() {
-		ui.Text(title).Style(s.FontWeight(s.Bold))
-		if err != nil {
-			ui.Text(locales.ConnectionFailed(title+" · "+err.Error())).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
+		ui.Text(p.Title()).Style(s.FontWeight(s.Bold))
+		if err == nil {
+			ui.Spinner().Label(locales.Connecting())
+			ui.Text(locales.ConnectingToDevice)
+			return
+		}
+		ui.Text(locales.ConnectionFailed(p.Title()+" · "+err.Error())).Style(s.TextColor(s.Palette.Danger), s.BreakAll(true))
+		if _, rejected := errors.AsType[*rsa1.RejectedError](err); !rejected {
 			ui.Button(locales.Close).OnClick(closeWindow)
 			return
 		}
-		ui.Spinner().Label(locales.Connecting())
-		ui.Text(locales.ConnectingToDevice)
+		open := ui.NewSignal(false)
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Button(locales.Close).Style(s.Height(34)).OnClick(closeWindow)
+			ui.PrimaryButton(locales.ReenterPassword).Style(s.Height(34)).OnClick(func() { open.Set(true) })
+		})
+		ui.Dialog(open, func(panel ui.Element) {
+			panel.Style(s.Width(passwordDialogWidth), s.MaxWidth(s.Percent(100)))
+			f := newAskForm(p)
+			askDialog(f, panel, func() {
+				retry(f.pw.Peek(), f.save.Peek())
+			}, func() { open.Set(false) })
+		})
 	})
 }
 

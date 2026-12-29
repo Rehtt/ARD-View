@@ -2,11 +2,13 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Rehtt/ard-view/internal/auth/rsa1"
 	"github.com/Rehtt/ard-view/internal/profiles"
 	"github.com/Rehtt/ard-view/internal/session"
 	"github.com/Rehtt/ard-view/ui/locales"
@@ -217,6 +219,61 @@ func TestReconnectActivatesExistingWindow(t *testing.T) {
 	}
 	if tt.Tester != w.view {
 		t.Fatal("会话窗口应获得焦点")
+	}
+}
+
+func TestRetryRejectedPasswordInSameWindow(t *testing.T) {
+	p := devProfile()
+	p.Adaptive = true
+	st := newFakeStore(p)
+	tt, dialed, reply := setupWith(t, st)
+	defer tt.Close()
+	hideHome(t, tt)
+	chooseTrayItem(tt.tray.menu.Items()[1].Submenu[0])
+	want := waitDial(t, tt, dialed)
+	w := tt.windows[0]
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func() {
+		t.Helper()
+		reply <- func() (Remote, error) { return nil, fmt.Errorf("登录：%w", &rsa1.RejectedError{Code: 6}) }
+		until(t, tt, "重新输入密码", func() bool { return tt.HasExactText(locales.ReenterPassword()) })
+		click(locales.ReenterPassword())
+		if !tt.Focused(locales.Password()) || !tt.hidden || len(tt.windows) != 1 || tt.windows[0] != w {
+			t.Fatal("应在原窗口聚焦密码框并保持主窗口隐藏")
+		}
+	}
+	reject()
+	tt.Type("cancelled")
+	click(locales.Cancel())
+	if !tt.HasExactText(locales.ReenterPassword()) || len(dialed) != 0 {
+		t.Fatal("取消后应回到认证失败提示，等待用户选择")
+	}
+	click(locales.ReenterPassword())
+	tt.Type("wrong")
+	tt.Key(0, ui.KeyEnter)
+	want.password = "wrong"
+	if got := waitDial(t, tt, dialed); got != want || !tt.HasExactText(locales.ConnectingToDevice()) {
+		t.Fatal("回车应使用新输入的密码和原会话选项重试")
+	}
+	reject()
+	tt.Type("correct")
+	click(locales.Connect())
+	want.password = "correct"
+	if got := waitDial(t, tt, dialed); got != want || len(st.setCalls()) != 0 {
+		t.Fatal("再次重试应清空旧输入，成功前不应覆盖密码")
+	}
+	reply <- func() (Remote, error) { return newFakeRemote(), nil }
+	until(t, tt, "原窗口连接成功并更新密码", func() bool {
+		return w.view.HasExactText(locales.Disconnect()) && slices.Equal(st.setCalls(), []pwCall{{p.ID, "correct"}})
+	})
+	w.Close()
+	if tt.home.HasExactText(locales.StatusError()) {
+		t.Fatal("重试成功后正常关闭应清除之前的失败状态")
 	}
 }
 
